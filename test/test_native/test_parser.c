@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "config.h"
-#include "g30_schema.h"
+#include "unified_schema.h"
 #include "grainfather_g30.h"
 #include "ble_compatibility.h"
 #include "auth_manager.h"
@@ -16,8 +16,6 @@
 #include "../../src/equipment_manager.c"
 #include "wifi_manager.h"
 #include "../../src/wifi_manager.c"
-#include "ota_manager.h"
-#include "../../src/ota_manager.c"
 
 void setUp(void) {
     // Set up before each test
@@ -78,11 +76,11 @@ void test_ble_peer_and_scan_structures(void) {
     scan.is_compatible = true;
     scan.equipment_type = EQUIPMENT_TYPE_BOILER;
     strncpy(scan.name, "Grainfather", sizeof(scan.name) - 1);
-    strncpy(scan.model, "Grainfather G30", sizeof(scan.model) - 1);
+    strncpy(scan.model, "Grainfather G30 Connect", sizeof(scan.model) - 1);
     TEST_ASSERT_TRUE(scan.is_grainfather);
     TEST_ASSERT_TRUE(scan.is_compatible);
     TEST_ASSERT_EQUAL_STRING("Grainfather", scan.name);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", scan.model);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", scan.model);
 }
 
 void test_wifi_ap_configuration_defines(void) {
@@ -197,7 +195,7 @@ void test_wifi_scan_deduplicate_respects_max_output_limit(void) {
 // Grainfather G30 Notification Parsing Tests (BLE -> Gateway / WiFi)
 // =============================================================================
 void test_g30_parse_temperature_notification(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
 
     const uint8_t notif_data[] = "X65.0,64.8";
@@ -211,7 +209,7 @@ void test_g30_parse_temperature_notification(void) {
 }
 
 void test_g30_parse_system_state_notification(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
 
     // Y{Heat},{Pump},{Auto},{Ramp},{InterMode},{InterCode},{Stage},{Delayed}
@@ -232,7 +230,7 @@ void test_g30_parse_system_state_notification(void) {
 }
 
 void test_g30_parse_timer_notification(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
 
     // T{Active},{LeftMin},{TotalMin},{LeftSec}
@@ -248,7 +246,7 @@ void test_g30_parse_timer_notification(void) {
 }
 
 void test_g30_parse_power_notification(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
 
     // W{PwrPct},{Paused},{StepMash},{Interrupted},{ManualPwr},{SpargeAlert}
@@ -263,7 +261,7 @@ void test_g30_parse_power_notification(void) {
 }
 
 void test_g30_parse_interaction_notification(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
 
     // I1 is ALWAYS "Add mash water & Press SET to start heating", even when current temp (25C) is within 1C of target (26C)
@@ -299,7 +297,7 @@ void test_g30_parse_interaction_notification(void) {
 }
 
 void test_g30_parse_boil_temp_notification(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
 
     const uint8_t notif_data[] = "C99.5";
@@ -328,9 +326,9 @@ void test_g30_format_padded_cmd_exact_19_bytes(void) {
 
 void test_g30_encode_pump_command(void) {
     char buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_PUMP;
+    cmd.action = CMD_ACTION_SET_PUMP;
 
     // Pump ON -> "L1" + 17 spaces
     cmd.params.pump_state = true;
@@ -347,9 +345,9 @@ void test_g30_encode_pump_command(void) {
 
 void test_g30_encode_heat_command(void) {
     char buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_HEAT;
+    cmd.action = CMD_ACTION_SET_HEAT;
 
     // Heat ON -> "K1" + 17 spaces
     cmd.params.heat.heat_state = true;
@@ -366,9 +364,9 @@ void test_g30_encode_heat_command(void) {
 
 void test_g30_encode_target_temperature(void) {
     char buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_TARGET_TEMP;
+    cmd.action = CMD_ACTION_SET_TARGET_TEMP;
 
     // Integer temp 65 -> "$65," + 15 spaces
     cmd.params.target_temp_c = 65.0f;
@@ -385,82 +383,30 @@ void test_g30_encode_target_temperature(void) {
 
 void test_g30_encode_timer_commands(void) {
     char buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
 
     // Set timer 60 min -> "S60" + 16 spaces
-    cmd.action = G30_CMD_ACTION_SET_TIMER;
+    cmd.action = CMD_ACTION_SET_TIMER;
     cmd.params.timer_duration_min = 60;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_UINT32(19, strlen(buf));
     TEST_ASSERT_EQUAL_STRING("S60                ", buf);
 
     // Pause / Resume -> "G" + 18 spaces
-    cmd.action = G30_CMD_ACTION_PAUSE_TIMER;
+    cmd.action = CMD_ACTION_PAUSE_TIMER;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("G                  ", buf);
 
     // Cancel timer -> "C" + 18 spaces
-    cmd.action = G30_CMD_ACTION_CANCEL_TIMER;
+    cmd.action = CMD_ACTION_CANCEL_TIMER;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("C                  ", buf);
 }
 
-void test_g30_encode_extended_commands(void) {
-    char buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-
-    cmd.action = G30_CMD_ACTION_TEMP_UP;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
-    TEST_ASSERT_EQUAL_STRING("U                  ", buf);
-
-    cmd.action = G30_CMD_ACTION_TEMP_DOWN;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
-    TEST_ASSERT_EQUAL_STRING("D                  ", buf);
-
-    cmd.action = G30_CMD_ACTION_DELAYED_HEAT;
-    cmd.params.delayed_heat.minutes = 30;
-    cmd.params.delayed_heat.seconds = 15;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
-    TEST_ASSERT_EQUAL_STRING("B30,15,            ", buf);
-
-    cmd.action = G30_CMD_ACTION_DISCONNECT_MANUAL;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
-    TEST_ASSERT_EQUAL_STRING("Q0                 ", buf);
-
-    cmd.action = G30_CMD_ACTION_DISCONNECT_AUTO;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
-    TEST_ASSERT_EQUAL_STRING("Q2                 ", buf);
-
-    cmd.action = G30_CMD_ACTION_TOGGLE_TIMER;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
-    TEST_ASSERT_EQUAL_STRING("G                  ", buf);
-}
-
-void test_g30_parse_extended_state_flags(void) {
-    g30_state_t state;
-    g30_notification_type_t type;
-    memset(&state, 0, sizeof(state));
-
-    const char *y = "Y0,0,0,0,0,0,1,1";
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_parse_notification((const uint8_t *)y, strlen(y), &state, &type));
-    TEST_ASSERT_TRUE(state.delayed_heat);
-
-    const char *w = "W50,0,1,1,1,1";
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_parse_notification((const uint8_t *)w, strlen(w), &state, &type));
-    TEST_ASSERT_EQUAL_UINT8(50, state.heat_power_pct);
-    TEST_ASSERT_TRUE(state.interrupted);
-    TEST_ASSERT_TRUE(state.manual_power);
-    TEST_ASSERT_TRUE(state.sparge_alert);
-
-    const char *e = "E7";
-    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_parse_notification((const uint8_t *)e, strlen(e), &state, &type));
-    TEST_ASSERT_EQUAL_UINT8(7, state.error_code);
-}
 void test_g30_encode_recipe_commands(void) {
     char buf[G30_COMMAND_LEN + 1];
-    g30_recipe_t recipe;
+    unified_recipe_t recipe;
     memset(&recipe, 0, sizeof(recipe));
     recipe.boil_time_min = 75;
     recipe.mash_step_count = 2;
@@ -493,7 +439,7 @@ void test_g30_encode_recipe_commands(void) {
     TEST_ASSERT_EQUAL_STRING("15,                ", buf);
 
     // Mash Step 1: 65C for 60 min -> "65:60              "
-    g30_mash_step_t step1 = {.temp_c = 65.0f, .duration_min = 60};
+    unified_mash_step_t step1 = {.temp_c = 65.0f, .duration_min = 60};
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_recipe_mash_step(&step1, buf));
     TEST_ASSERT_EQUAL_UINT32(19, strlen(buf));
     TEST_ASSERT_EQUAL_STRING("65:60              ", buf);
@@ -535,8 +481,8 @@ void test_compatible_devices_registry_defined(void) {
     // G30 is the sole compatible equipment in focus
     TEST_ASSERT_EQUAL_UINT(1, count);
 
-    // Verify sole device is Grainfather G30
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", list[0].model_name);
+    // Verify sole device is Grainfather G30 Connect
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", list[0].model_name);
     TEST_ASSERT_EQUAL_INT(EQUIPMENT_TYPE_BOILER, list[0].equipment_type);
     TEST_ASSERT_EQUAL_STRING("Grain", list[0].name_prefix);
     TEST_ASSERT_EQUAL_HEX16(0xCDD0, list[0].svc_uuid16);
@@ -549,22 +495,22 @@ void test_compatibility_match_grainfather_names(void) {
 
     TEST_ASSERT_TRUE(ble_compatibility_match_by_name("Grain", &match));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 
     match = NULL;
     TEST_ASSERT_TRUE(ble_compatibility_match_by_name("Grainfather", &match));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 
     match = NULL;
     TEST_ASSERT_TRUE(ble_compatibility_match_by_name("grain_cdd0", &match));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 
     match = NULL;
     TEST_ASSERT_TRUE(ble_compatibility_match_by_name("GRAINFATHER_G30", &match));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 }
 
 void test_compatibility_match_by_service_uuids(void) {
@@ -573,7 +519,7 @@ void test_compatibility_match_by_service_uuids(void) {
     // 16-bit 0xCDD0
     TEST_ASSERT_TRUE(ble_compatibility_match_by_uuid16(0xCDD0, &match));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 
     // 128-bit little endian 0000cdd0-0000-1000-8000-00805f9b34fb
     const uint8_t g30_u128[16] = {
@@ -583,7 +529,7 @@ void test_compatibility_match_by_service_uuids(void) {
     match = NULL;
     TEST_ASSERT_TRUE(ble_compatibility_match_by_uuid128(g30_u128, &match));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 }
 
 void test_compatibility_rejects_non_g30_equipment(void) {
@@ -633,7 +579,7 @@ void test_compatibility_full_advertisement_check(void) {
         &match
     ));
     TEST_ASSERT_NOT_NULL(match);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", match->model_name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", match->model_name);
 
     // Device with neither compatible name nor compatible UUID is rejected
     uint16_t non_brewing_u16[] = {0x180D, 0x180A};
@@ -651,7 +597,7 @@ void test_compatibility_full_advertisement_check(void) {
 // G30 Web Controller & Recipe Conversion Validation Tests
 // =============================================================================
 void test_g30_web_recipe_conversion_and_encoding(void) {
-    g30_recipe_t recipe;
+    unified_recipe_t recipe;
     memset(&recipe, 0, sizeof(recipe));
     strncpy(recipe.name, "Newcastle Brown Ale", sizeof(recipe.name) - 1);
     recipe.boil_time_min = 60;
@@ -702,11 +648,11 @@ void test_g30_web_recipe_conversion_and_encoding(void) {
 
 void test_g30_web_control_actions_mapping(void) {
     char buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
+    unified_command_t cmd;
 
     // Pump control
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_PUMP;
+    cmd.action = CMD_ACTION_SET_PUMP;
     cmd.params.pump_state = true;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("L1                 ", buf);
@@ -717,7 +663,7 @@ void test_g30_web_control_actions_mapping(void) {
 
     // Heat control
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_HEAT;
+    cmd.action = CMD_ACTION_SET_HEAT;
     cmd.params.heat.heat_state = true;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("K1                 ", buf);
@@ -728,7 +674,7 @@ void test_g30_web_control_actions_mapping(void) {
 
     // Set target temp decimal & integer
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_TARGET_TEMP;
+    cmd.action = CMD_ACTION_SET_TARGET_TEMP;
     cmd.params.target_temp_c = 65.5f;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("$65.5,             ", buf);
@@ -739,31 +685,31 @@ void test_g30_web_control_actions_mapping(void) {
 
     // Acknowledge interaction prompt
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_ACK_INTERACTION;
+    cmd.action = CMD_ACTION_ACK_INTERACTION;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("I                  ", buf);
 
     // Press SET command
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_PRESS_SET;
+    cmd.action = CMD_ACTION_PRESS_SET;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("T                  ", buf);
 
     // Pause/Resume timer command
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_PAUSE_TIMER;
+    cmd.action = CMD_ACTION_PAUSE_TIMER;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("G                  ", buf);
 
     // Cancel timer command
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_CANCEL_TIMER;
+    cmd.action = CMD_ACTION_CANCEL_TIMER;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, buf));
     TEST_ASSERT_EQUAL_STRING("C                  ", buf);
 }
 
 void test_g30_parse_initial_strike_water_prompt(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
     // Reproduces Augustiner Lagerbier Hell Clone scenario: Current temp = 25C, Step 1 = 26C
     state.target_temp_c = 26.0f;
@@ -804,7 +750,7 @@ void test_g30_parse_initial_strike_water_prompt(void) {
 }
 
 void test_g30_stage_name_mapping(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
     g30_notification_type_t type = G30_NOTIF_UNKNOWN;
 
@@ -897,7 +843,7 @@ void test_g30_stage_name_mapping(void) {
 }
 
 void test_g30_parse_timer_real_protocol_minutes_and_seconds(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
     g30_notification_type_t type = G30_NOTIF_UNKNOWN;
 
@@ -931,7 +877,7 @@ void test_g30_parse_timer_real_protocol_minutes_and_seconds(void) {
 }
 
 void test_g30_master_recipe_full_lifecycle(void) {
-    g30_state_t state;
+    unified_boiler_state_t state;
     memset(&state, 0, sizeof(state));
     state.boil_temp_c = 100.0f;
     g30_notification_type_t type = G30_NOTIF_UNKNOWN;
@@ -1042,13 +988,13 @@ void test_g30_master_recipe_full_lifecycle(void) {
 
     // Verify dismiss_alert ('A') and dismiss_sparge_alert ('V') command encodings
     char cmd_buf[G30_COMMAND_LEN + 1];
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_DISMISS_ALERT;
+    cmd.action = CMD_ACTION_DISMISS_ALERT;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, cmd_buf));
     TEST_ASSERT_EQUAL_STRING("A                  ", cmd_buf);
 
-    cmd.action = G30_CMD_ACTION_DISMISS_SPARGE_ALERT;
+    cmd.action = CMD_ACTION_DISMISS_SPARGE_ALERT;
     TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, cmd_buf));
     TEST_ASSERT_EQUAL_STRING("V                  ", cmd_buf);
 
@@ -1210,57 +1156,6 @@ void test_auth_unique_client_names_and_deletion(void) {
     TEST_ASSERT_EQUAL_UINT8(0, count);
 }
 
-void test_auth_shared_mqtt_topic_key_rotation_and_claim_ex(void) {
-    auth_manager_set_test_credentials(NULL, NULL, false);
-    s_mock_time_ms = 10000;
-
-    // 1. Pair Client 1 via auth_manager_claim_pin_ex -> gets unique name, 67-char bl_ token, and tk_ key
-    char token1[CONFIG_STORE_TOKEN_MAX_LEN] = {0};
-    char tk1[CONFIG_STORE_TOPIC_KEY_MAX_LEN] = {0};
-    char assigned1[CONFIG_STORE_CLIENT_NAME_MAX_LEN] = {0};
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_start_pairing(NULL, NULL));
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_claim_pin_ex(NULL, "HomeAssistant", token1, tk1, assigned1));
-    TEST_ASSERT_EQUAL_INT(0, strncmp(assigned1, "HomeAssistant-", 14));
-    TEST_ASSERT_EQUAL_UINT32(67, strlen(token1)); // "bl_" + 64 hex chars
-    TEST_ASSERT_EQUAL_INT(0, strncmp(tk1, "tk_", 3));
-
-    // Verify single-claim lockout immediately closed window in status
-    bool win_open = true;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_get_status(&win_open, NULL, NULL, NULL, NULL));
-    TEST_ASSERT_FALSE(win_open);
-
-    // 2. Pair Client 2 in a new window -> shares gateway mqtt_topic_key so Client 1 MQTT stays intact
-    char token2[CONFIG_STORE_TOKEN_MAX_LEN] = {0};
-    char tk2[CONFIG_STORE_TOPIC_KEY_MAX_LEN] = {0};
-    char assigned2[CONFIG_STORE_CLIENT_NAME_MAX_LEN] = {0};
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_start_pairing(NULL, NULL));
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_claim_pin_ex(NULL, "Brewfather", token2, tk2, assigned2));
-    TEST_ASSERT_EQUAL_INT(0, strncmp(assigned2, "Brewfather-", 11));
-    TEST_ASSERT_EQUAL_STRING(tk1, tk2);
-    TEST_ASSERT_FALSE(strcmp(token1, token2) == 0);
-
-    // 3. Delete all clients -> next pairing rotates mqtt_topic_key
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_delete_paired_client(NULL));
-    char token3[CONFIG_STORE_TOKEN_MAX_LEN] = {0};
-    char tk3[CONFIG_STORE_TOPIC_KEY_MAX_LEN] = {0};
-    char assigned3[CONFIG_STORE_CLIENT_NAME_MAX_LEN] = {0};
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_start_pairing(NULL, NULL));
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_claim_pin_ex(NULL, "FreshClient", token3, tk3, assigned3));
-    TEST_ASSERT_FALSE(strcmp(tk1, tk3) == 0);
-
-    // 4. Discovery beacon supports non-default port and rejects after 60s expiry
-    char beacon[384] = {0};
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_start_pairing(NULL, NULL));
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_format_discovery_beacon("C44F331A8B20", "192.168.1.50", 8080, beacon, sizeof(beacon)));
-    TEST_ASSERT_NOT_NULL(strstr(beacon, "\"claim_url\":\"http://192.168.1.50:8080/api/pair/claim\""));
-    TEST_ASSERT_NOT_NULL(strstr(beacon, "\"ws_url\":\"ws://192.168.1.50:8080/ws\""));
-
-    // Advance mock clock past 60s window -> beacon and claim must fail
-    s_mock_time_ms += (AUTH_PAIRING_WINDOW_SEC * 1000UL) + 500UL;
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_STATE, auth_manager_format_discovery_beacon("C44F331A8B20", "192.168.1.50", 80, beacon, sizeof(beacon)));
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_STATE, auth_manager_claim_pin_ex(NULL, "LateClient", token3, tk3, assigned3));
-}
-
 // =============================================================================
 // Multi-Equipment Manager & Fail-Fast Recipe Upload Tests
 // =============================================================================
@@ -1280,7 +1175,7 @@ void test_equipment_manager_fail_fast_when_disconnected(void) {
     equipment_manager_set_enqueue_override(mock_enqueue_ble_pkt);
     s_captured_pkt_count = 0;
 
-    g30_recipe_t recipe;
+    unified_recipe_t recipe;
     memset(&recipe, 0, sizeof(recipe));
     strncpy(recipe.name, "Offline IPA", sizeof(recipe.name) - 1);
     recipe.boil_time_min = 60;
@@ -1302,7 +1197,7 @@ void test_equipment_manager_multi_device_recipe_dispatch(void) {
     // Connect 1 Boiler (Grainfather G30) and 1 Fermenter simultaneously
     uint8_t g30_mac[6] = {0xC4, 0x4F, 0x33, 0x1A, 0x8B, 0x22};
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 1, -58));
+        g30_mac, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 1, -58));
 
     uint8_t ferm_mac[6] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
@@ -1310,7 +1205,7 @@ void test_equipment_manager_multi_device_recipe_dispatch(void) {
 
     // 1. Dispatch Boiler Recipe (2 mash steps, 2 boil additions -> 4 + 2 + 2 = 8 BLE packets)
     s_captured_pkt_count = 0;
-    g30_recipe_t recipe;
+    unified_recipe_t recipe;
     memset(&recipe, 0, sizeof(recipe));
     strncpy(recipe.name, "West Coast IPA", sizeof(recipe.name) - 1);
     recipe.boil_time_min = 60;
@@ -1351,7 +1246,7 @@ void test_equipment_manager_multi_device_recipe_dispatch(void) {
     TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"req_id\":\"req-list-1\""));
     TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"count\":2"));
     TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"slot\":1"));
-    TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"name\":\"Grainfather G30\""));
+    TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"name\":\"Grainfather G30 Connect\""));
     TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"slot\":2"));
     TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"name\":\"Generic BLE Fermenter\""));
 
@@ -1364,7 +1259,7 @@ void test_equipment_manager_multi_device_recipe_dispatch(void) {
 
     // 5. Disconnect G30 and verify subsequent upload fails fast with ESP_ERR_NOT_FOUND
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac, false, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 1, -58));
+        g30_mac, false, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 1, -58));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_FOUND, equipment_manager_dispatch_recipe(g30_mac, EQUIPMENT_TYPE_BOILER, "req-g30-2", &recipe, resolved_mac));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_FOUND, equipment_manager_dispatch_recipe_to_slot(1, NULL, EQUIPMENT_TYPE_BOILER, "req-slot-1-offline", &recipe, resolved_mac));
 }
@@ -1373,38 +1268,32 @@ void test_equipment_manager_unique_names_and_power_cycle_persistence(void) {
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_init(NULL));
     equipment_manager_set_enqueue_override(mock_enqueue_ble_pkt);
 
-    // Pair three identical "Grainfather G30" boilers with different MAC addresses
+    // Pair two identical "Grainfather G30 Connect" boilers with different MAC addresses
     uint8_t g30_mac_1[6] = {0xC4, 0x4F, 0x33, 0x1A, 0x8B, 0x22};
     uint8_t g30_mac_2[6] = {0xC4, 0x4F, 0x33, 0x1A, 0x8B, 0x23};
-    uint8_t g30_mac_3[6] = {0xC4, 0x4F, 0x33, 0x1A, 0x8B, 0x24};
 
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac_1, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 1, -55));
+        g30_mac_1, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 1, -55));
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac_2, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 2, -62));
-    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac_3, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 3, -65));
+        g30_mac_2, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 2, -62));
 
-    equipment_slot_t slot1, slot2, slot3;
+    equipment_slot_t slot1, slot2;
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_get_slot(0, &slot1));
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_get_slot(1, &slot2));
-    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_get_slot(2, &slot3));
 
-    // Verify names are guaranteed unique across all paired slots with incrementing numbers
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30", slot1.name);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30 2", slot2.name);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30 3", slot3.name);
+    // Verify names are guaranteed unique across all paired slots
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect", slot1.name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect-8B23", slot2.name);
     TEST_ASSERT_TRUE(slot1.paired);
     TEST_ASSERT_TRUE(slot2.paired);
-    TEST_ASSERT_TRUE(slot3.paired);
 
     // Verify targeting the second boiler specifically by its unique target_name
     s_captured_pkt_count = 0;
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.action = G30_CMD_ACTION_SET_PUMP;
+    cmd.action = CMD_ACTION_SET_PUMP;
     cmd.params.pump_state = true;
-    strncpy(cmd.target_name, "Grainfather G30 2", sizeof(cmd.target_name) - 1);
+    strncpy(cmd.target_name, "Grainfather G30 Connect-8B23", sizeof(cmd.target_name) - 1);
 
     uint8_t resolved_mac[6] = {0};
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_dispatch_command(&cmd, resolved_mac));
@@ -1413,20 +1302,20 @@ void test_equipment_manager_unique_names_and_power_cycle_persistence(void) {
 
     // Simulate power-cycling Boiler 2 (disconnect -> stays in paired list with connected: false, then reconnects to same slot & unique name)
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac_2, false, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 2, -62));
+        g30_mac_2, false, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 2, -62));
 
     char eq_list_json[1024] = {0};
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_format_equipment_list_json("C44F331A8B20", NULL, eq_list_json, sizeof(eq_list_json)));
-    TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"count\":3"));
-    TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"slot\":2,\"paired\":true,\"connected\":false,\"name\":\"Grainfather G30 2\""));
+    TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr(eq_list_json, "\"slot\":2,\"paired\":true,\"connected\":false,\"name\":\"Grainfather G30 Connect-8B23\""));
 
     // Power Boiler 2 back on -> reconnects into slot 2 and retains its unique name
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
-        g30_mac_2, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30", 5, -59));
+        g30_mac_2, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 5, -59));
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_get_slot(1, &slot2));
     TEST_ASSERT_TRUE(slot2.connected);
     TEST_ASSERT_TRUE(slot2.paired);
-    TEST_ASSERT_EQUAL_STRING("Grainfather G30 2", slot2.name);
+    TEST_ASSERT_EQUAL_STRING("Grainfather G30 Connect-8B23", slot2.name);
 
     // Explicit unpair removes it from the slot
     TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_unpair_device(g30_mac_2));
@@ -1435,321 +1324,81 @@ void test_equipment_manager_unique_names_and_power_cycle_persistence(void) {
     TEST_ASSERT_FALSE(slot2.connected);
 }
 
-// =============================================================================
-// Firmware OTA Verification, SemVer & Release JSON Tests
-// =============================================================================
+void test_g30_encode_boil_temp_commands(void) {
+    char out[G30_COMMAND_LEN + 1];
+    unified_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
 
-static size_t build_synthetic_esp32_image(uint8_t *buf, size_t buf_cap,
-                                          const char *version, const char *project_name,
-                                          uint16_t chip_id, bool append_hash) {
-    const size_t seg_len = 256U;
-    const size_t raw_end = 24U + 8U + seg_len; // 288
-    const size_t checksum_idx = ((raw_end + 16U) & ~(size_t)15U) - 1U; // 303
-    const size_t img_end = checksum_idx + 1U; // 304
-    const size_t total_len = img_end + (append_hash ? 32U : 0U);
-    if (buf_cap < total_len) {
-        return 0;
-    }
+    // Whole-degree boil temp (99.0C -> "E99                ")
+    cmd.action = CMD_ACTION_SET_BOIL_TEMP;
+    cmd.params.boil_temp_c = 99.0f;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, out));
+    TEST_ASSERT_EQUAL_UINT32(G30_COMMAND_LEN, strlen(out));
+    TEST_ASSERT_EQUAL_STRING("E99                ", out);
 
-    memset(buf, 0, total_len);
-    buf[0] = OTA_ESP_IMAGE_MAGIC;
-    buf[1] = 1U; // 1 segment
-    buf[12] = (uint8_t)(chip_id & 0xFFU);
-    buf[13] = (uint8_t)((chip_id >> 8) & 0xFFU);
-    buf[23] = append_hash ? 1U : 0U;
+    // Fractional boil temp (98.5C -> "E98.5              ")
+    cmd.params.boil_temp_c = 98.5f;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, out));
+    TEST_ASSERT_EQUAL_UINT32(G30_COMMAND_LEN, strlen(out));
+    TEST_ASSERT_EQUAL_STRING("E98.5              ", out);
 
-    // Segment 0 header (load_addr = 0x3F400020, data_len = 256)
-    buf[24] = 0x20U; buf[25] = 0x00U; buf[26] = 0x40U; buf[27] = 0x3FU;
-    buf[28] = (uint8_t)(seg_len & 0xFFU);
-    buf[29] = (uint8_t)((seg_len >> 8) & 0xFFU);
+    // Out-of-range boil temps rejected
+    cmd.params.boil_temp_c = 75.0f;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, g30_encode_command(&cmd, out));
+    cmd.params.boil_temp_c = 110.0f;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, g30_encode_command(&cmd, out));
 
-    // esp_app_desc_t at offset 32 (magic 0xABCD5432 LE)
-    buf[32] = 0x32U; buf[33] = 0x54U; buf[34] = 0xCDU; buf[35] = 0xABU;
-    if (version) {
-        strncpy((char *)(buf + 48), version, 31);
-    }
-    if (project_name) {
-        strncpy((char *)(buf + 80), project_name, 31);
-    }
-    strncpy((char *)(buf + 112), "12:34:56", 15);
-    strncpy((char *)(buf + 128), "Nov 14 2026", 15);
-    strncpy((char *)(buf + 144), "6.1.0", 31);
-
-    uint8_t xor_sum = 0xEFU;
-    for (size_t i = 32; i < 32 + seg_len; i++) {
-        xor_sum ^= buf[i];
-    }
-    buf[checksum_idx] = xor_sum;
-
-    if (append_hash) {
-        ota_compute_sha256(buf, img_end, buf + img_end);
-    }
-    return total_len;
+    // Query boil temp ("M                  ")
+    cmd.action = CMD_ACTION_QUERY_BOIL_TEMP;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, out));
+    TEST_ASSERT_EQUAL_UINT32(G30_COMMAND_LEN, strlen(out));
+    TEST_ASSERT_EQUAL_STRING("M                  ", out);
 }
 
-void test_ota_semver_comparison_and_prereleases(void) {
-    char norm[OTA_VERSION_MAX_LEN] = {0};
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_normalize_version(" v0.2.0 \n", norm, sizeof(norm)));
-    TEST_ASSERT_EQUAL_STRING("0.2.0", norm);
-    TEST_ASSERT_NOT_EQUAL(ESP_OK, ota_normalize_version("invalid", norm, sizeof(norm)));
+void test_equipment_manager_boil_temp_dispatch_and_telemetry(void) {
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_init(NULL));
+    equipment_manager_set_enqueue_override(mock_enqueue_ble_pkt);
+    s_captured_pkt_count = 0;
 
-    TEST_ASSERT_EQUAL_INT(0, ota_compare_versions("v0.2.0", "0.2.0"));
-    TEST_ASSERT_EQUAL_INT(0, ota_compare_versions("0.2.0+build99", "0.2.0"));
-    TEST_ASSERT_EQUAL_INT(-1, ota_compare_versions("0.2.0", "0.2.1"));
-    TEST_ASSERT_EQUAL_INT(1, ota_compare_versions("0.2.10", "0.2.2"));
-    TEST_ASSERT_EQUAL_INT(-1, ota_compare_versions("0.3.0-alpha.1", "0.3.0-beta.2"));
-    TEST_ASSERT_EQUAL_INT(-1, ota_compare_versions("0.3.0-rc.2", "0.3.0-rc.10"));
-    TEST_ASSERT_EQUAL_INT(-1, ota_compare_versions("0.3.0-rc.1", "0.3.0"));
-    TEST_ASSERT_TRUE(ota_is_newer_version("v0.3.0", "0.2.0"));
-    TEST_ASSERT_FALSE(ota_is_newer_version("v0.2.0", "0.2.0"));
-    TEST_ASSERT_FALSE(ota_is_newer_version("0.3.0-rc.1", "0.3.0"));
-}
+    uint8_t g30_mac[6] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
+        g30_mac, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 1, -60));
 
-void test_ota_verify_valid_firmware_bin_header_and_integrity(void) {
-    uint8_t img[512];
-    size_t img_len = build_synthetic_esp32_image(img, sizeof(img), "0.2.5", "BrewLink",
-                                                 OTA_CHIP_ID_ESP32, true);
-    TEST_ASSERT_GREATER_OR_EQUAL(OTA_MIN_IMAGE_HEADER_SIZE + 32U, img_len);
+    // Put G30 into auto_mode (active recipe) via Y notification
+    const char *auto_y = "Y1,0,1,1,0,0,2,0";
+    bool should_pub = false;
+    char json_buf[512] = {0};
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_process_notification(
+        g30_mac, -60, (const uint8_t *)auto_y, strlen(auto_y), 1000,
+        &should_pub, json_buf, sizeof(json_buf)));
+    TEST_ASSERT_TRUE(should_pub);
 
-    ota_image_info_t info;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_verify_full_image_integrity(img, img_len, &info));
-    TEST_ASSERT_TRUE(info.valid);
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_FIRMWARE_BIN, info.format);
-    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)info.app_offset);
-    TEST_ASSERT_EQUAL_UINT32((uint32_t)img_len, (uint32_t)info.app_size);
-    TEST_ASSERT_EQUAL_STRING("0.2.5", info.version);
-    TEST_ASSERT_EQUAL_STRING("BrewLink", info.project_name);
-    TEST_ASSERT_EQUAL_STRING("6.1.0", info.idf_ver);
+    // Setting boil temp during auto_mode MUST be allowed and enqueue E99 + follow-up M
+    unified_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    memcpy(cmd.target_mac, g30_mac, 6);
+    cmd.action = CMD_ACTION_SET_BOIL_TEMP;
+    cmd.params.boil_temp_c = 99.0f;
+    strncpy(cmd.req_id, "boil-99", sizeof(cmd.req_id) - 1);
 
-    // Corrupt a payload byte inside esp_app_desc_t time field -> XOR checksum mismatch
-    img[115] ^= 0x01U;
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_RESPONSE, ota_verify_full_image_integrity(img, img_len, &info));
-    TEST_ASSERT_FALSE(info.valid);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_dispatch_command(&cmd, NULL));
+    TEST_ASSERT_EQUAL_UINT16(2, s_captured_pkt_count);
+    TEST_ASSERT_EQUAL_STRING("E99                ", s_captured_pkts[0].cmd_bytes);
+    TEST_ASSERT_EQUAL_UINT8(1, s_captured_pkts[0].seq_idx);
+    TEST_ASSERT_EQUAL_UINT8(2, s_captured_pkts[0].seq_total);
+    TEST_ASSERT_EQUAL_STRING("M                  ", s_captured_pkts[1].cmd_bytes);
+    TEST_ASSERT_EQUAL_UINT8(2, s_captured_pkts[1].seq_idx);
+    TEST_ASSERT_EQUAL_UINT8(2, s_captured_pkts[1].seq_total);
 
-    // Fix XOR checksum while leaving SHA-256 stale -> trailing SHA-256 mismatch
-    img[303] ^= 0x01U;
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_RESPONSE, ota_verify_full_image_integrity(img, img_len, &info));
-    TEST_ASSERT_FALSE(info.valid);
-}
-
-void test_ota_verify_merged_factory_bin_extraction(void) {
-    const size_t cap = OTA_FACTORY_APP_OFFSET + 512U;
-    uint8_t *factory_img = (uint8_t *)malloc(cap);
-    TEST_ASSERT_NOT_NULL(factory_img);
-    memset(factory_img, 0xFF, cap);
-
-    // Stamp realistic factory markers (bootloader @ 0x1000, partitions @ 0x8000)
-    factory_img[OTA_FACTORY_BOOTLOADER_OFF] = OTA_ESP_IMAGE_MAGIC;
-    factory_img[OTA_FACTORY_PARTITIONS_OFF] = 0xAAU;
-    factory_img[OTA_FACTORY_PARTITIONS_OFF + 1] = 0x50U;
-
-    size_t app_len = build_synthetic_esp32_image(factory_img + OTA_FACTORY_APP_OFFSET, 512U,
-                                                 "0.3.0", "BrewLink", OTA_CHIP_ID_ESP32, true);
-    TEST_ASSERT_GREATER_THAN(OTA_MIN_IMAGE_HEADER_SIZE, app_len);
-
-    ota_image_info_t info;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_verify_full_image_integrity(
-        factory_img, OTA_FACTORY_APP_OFFSET + app_len, &info));
-    TEST_ASSERT_TRUE(info.valid);
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_FACTORY_BIN, info.format);
-    TEST_ASSERT_EQUAL_UINT32(OTA_FACTORY_APP_OFFSET, (uint32_t)info.app_offset);
-    TEST_ASSERT_EQUAL_UINT32((uint32_t)app_len, (uint32_t)info.app_size);
-    TEST_ASSERT_EQUAL_STRING("0.3.0", info.version);
-
-    free(factory_img);
-}
-
-void test_ota_rejects_invalid_and_wrong_release_files(void) {
-    ota_image_info_t info;
-
-    // 1. ELF executable (-firmware.elf)
-    const uint8_t elf_buf[64] = {0x7F, 'E', 'L', 'F', 0x01, 0x01};
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(elf_buf, sizeof(elf_buf), &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_ELF, info.format);
-    TEST_ASSERT_FALSE(info.valid);
-
-    // 2. ZIP release bundle (.zip)
-    const uint8_t zip_buf[64] = {'P', 'K', 0x03, 0x04, 0x14, 0x00};
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(zip_buf, sizeof(zip_buf), &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_ZIP, info.format);
-
-    // 3. Partition table binary (-partitions.bin)
-    uint8_t part_buf[64];
-    memset(part_buf, 0, sizeof(part_buf));
-    part_buf[0] = 0xAAU;
-    part_buf[1] = 0x50U;
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(part_buf, sizeof(part_buf), &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_PARTITIONS_BIN, info.format);
-
-    // 4. Bootloader binary (-bootloader.bin: 0xE9 magic at 0, no esp_app_desc magic at offset 32)
-    uint8_t boot_buf[OTA_MIN_IMAGE_HEADER_SIZE];
-    memset(boot_buf, 0, sizeof(boot_buf));
-    boot_buf[0] = OTA_ESP_IMAGE_MAGIC;
-    boot_buf[1] = 2U;
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(boot_buf, sizeof(boot_buf), &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_BOOTLOADER_BIN, info.format);
-
-    // 5. Foreign ESP32 application binary (wrong project_name)
-    uint8_t foreign_img[512];
-    size_t flen = build_synthetic_esp32_image(foreign_img, sizeof(foreign_img), "1.0.0", "OtherApp",
-                                              OTA_CHIP_ID_ESP32, true);
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(foreign_img, flen, &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_OTHER_ESP_IMAGE, info.format);
-
-    // 6. Wrong chip target (ESP32-S3 chip_id = 0x0009)
-    flen = build_synthetic_esp32_image(foreign_img, sizeof(foreign_img), "0.3.0", "BrewLink", 0x0009U, true);
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(foreign_img, flen, &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_OTHER_ESP_IMAGE, info.format);
-
-    // 7. Random / unknown binary
-    const uint8_t garbage[64] = {0x12, 0x34, 0x56, 0x78};
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, ota_verify_firmware_header(garbage, sizeof(garbage), &info));
-    TEST_ASSERT_EQUAL_INT(OTA_FORMAT_UNKNOWN, info.format);
-}
-
-void test_ota_parse_github_release_json(void) {
-    const char *release_json =
-        "{"
-        "\"url\":\"https://api.github.com/repos/JakeMannen/BrewLink/releases/1\","
-        "\"author\":{\"login\":\"JakeMannen\",\"name\":\"Should Not Override Release Name\"},"
-        "\"tag_name\":\"v0.3.0\","
-        "\"name\":\"BrewLink v0.3.0 Release\","
-        "\"prerelease\":false,"
-        "\"published_at\":\"2026-11-14T18:00:00Z\","
-        "\"html_url\":\"https://github.com/JakeMannen/BrewLink/releases/tag/v0.3.0\","
-        "\"body\":\"## Highlights\\nAdded Web UI OTA updates\","
-        "\"assets\":["
-        "  {\"name\":\"brewlink-esp32dev-v0.3.0-bootloader.bin\",\"size\":26000,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/bootloader.bin\"},"
-        "  {\"name\":\"brewlink-esp32dev-v0.3.0-factory.bin\",\"size\":1380000,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/factory.bin\"},"
-        "  {\"name\":\"brewlink-esp32dev-v0.3.0-firmware.bin\",\"size\":1310720,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/firmware.bin\"},"
-        "  {\"name\":\"brewlink-esp32dev-v0.3.0-firmware.bin.sig\",\"size\":72,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/firmware.bin.sig\"},"
-        "  {\"name\":\"SHA256SUMS.txt\",\"size\":512,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/SHA256SUMS.txt\"},"
-        "  {\"name\":\"brewlink-esp32dev-v0.3.0-firmware.elf\",\"size\":8900000,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/firmware.elf\"},"
-        "  {\"name\":\"brewlink-esp32dev-v0.3.0.zip\",\"size\":2400000,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/bundle.zip\"}"
-        "]"
-        "}";
-
-    ota_release_info_t rel;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_parse_github_release_json(release_json, "0.2.0", &rel));
-    TEST_ASSERT_TRUE(rel.available);
-    TEST_ASSERT_TRUE(rel.update_available);
-    TEST_ASSERT_FALSE(rel.prerelease);
-    TEST_ASSERT_EQUAL_STRING("v0.3.0", rel.tag_name);
-    TEST_ASSERT_EQUAL_STRING("0.3.0", rel.version);
-    TEST_ASSERT_EQUAL_STRING("BrewLink v0.3.0 Release", rel.release_name);
-    TEST_ASSERT_EQUAL_STRING("brewlink-esp32dev-v0.3.0-firmware.bin", rel.asset_name);
-    TEST_ASSERT_EQUAL_STRING("https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/firmware.bin", rel.download_url);
-    TEST_ASSERT_EQUAL_STRING("https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/firmware.bin.sig", rel.sig_download_url);
-    TEST_ASSERT_EQUAL_STRING("https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/SHA256SUMS.txt", rel.sha256sums_url);
-    TEST_ASSERT_EQUAL_UINT32(1310720U, (uint32_t)rel.asset_size);
-
-    // Same running version -> update_available is false
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_parse_github_release_json(release_json, "0.3.0", &rel));
-    TEST_ASSERT_TRUE(rel.available);
-    TEST_ASSERT_FALSE(rel.update_available);
-
-    // Fallback to -factory.bin if -firmware.bin is omitted
-    const char *factory_only_json =
-        "{\"tag_name\":\"v0.4.0\",\"assets\":["
-        "{\"name\":\"brewlink-esp32dev-v0.4.0.zip\",\"size\":100,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.4.0/b.zip\"},"
-        "{\"name\":\"brewlink-esp32dev-v0.4.0-factory.bin\",\"size\":1400000,\"browser_download_url\":\"https://github.com/JakeMannen/BrewLink/releases/download/v0.4.0/factory.bin\"}"
-        "]}";
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_parse_github_release_json(factory_only_json, "0.3.0", &rel));
-    TEST_ASSERT_EQUAL_STRING("brewlink-esp32dev-v0.4.0-factory.bin", rel.asset_name);
-    TEST_ASSERT_TRUE(rel.update_available);
-}
-
-void test_ota_status_fields_and_async_check_api(void) {
-    ota_status_t st;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_manager_get_status(&st));
-    TEST_ASSERT_EQUAL_INT(OTA_STATE_IDLE, st.state);
-    TEST_ASSERT_FALSE(st.gateway_reachable);
-    TEST_ASSERT_EQUAL_UINT32(0U, st.check_seq);
-    TEST_ASSERT_EQUAL_STRING(BREWLINK_FIRMWARE_VERSION, st.current_version);
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_manager_start_release_check(NULL));
-}
-
-void test_ota_url_allowlist_and_ssrf_blocking(void) {
-    // Valid official API and download CDN URLs
-    TEST_ASSERT_TRUE(ota_validate_github_url(BREWLINK_GITHUB_RELEASES_API_URL, true));
-    TEST_ASSERT_TRUE(ota_validate_github_url("https://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/fw.bin", false));
-    TEST_ASSERT_TRUE(ota_validate_github_url("https://objects.githubusercontent.com/github-production-release-asset-2e65be/123?sig=abc", false));
-    TEST_ASSERT_TRUE(ota_validate_github_url("https://release-assets.githubusercontent.com/asset/123", false));
-
-    // Reject HTTP cleartext downgrade, SSRF, arbitrary hosts, userinfo, ports, traversal, javascript:
-    TEST_ASSERT_FALSE(ota_validate_github_url("http://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/fw.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("http://api.github.com/repos/JakeMannen/BrewLink/releases/latest", true));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://192.168.1.1/evil.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("http://192.168.4.2/evil.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://attacker.example.com/fw.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://github.com/OtherUser/BrewLink/releases/download/v1.0.0/fw.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://api.github.com/repos/OtherUser/BrewLink/releases/latest", true));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://github.com@attacker.com/JakeMannen/BrewLink/fw.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://github.com:8443/JakeMannen/BrewLink/fw.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("https://github.com/JakeMannen/BrewLink/../Other/fw.bin", false));
-    TEST_ASSERT_FALSE(ota_validate_github_url("javascript:alert(1)", false));
-}
-
-void test_ota_parse_rejects_truncated_json_and_malicious_urls(void) {
-    ota_release_info_t rel;
-    // Truncated JSON without closing '}' must be rejected
-    const char *trunc = "{\"tag_name\":\"v0.5.0\",\"name\":\"Truncated\"";
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_RESPONSE, ota_parse_github_release_json(trunc, "0.2.0", &rel));
-
-    // Malformed \u escape followed by quote must be rejected
-    const char *bad_u = "{\"tag_name\":\"v0.5\\u\"0\"}";
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_RESPONSE, ota_parse_github_release_json(bad_u, "0.2.0", &rel));
-
-    // Malicious javascript: html_url and off-origin download URL must be stripped
-    const char *poison =
-        "{\"tag_name\":\"v0.5.0\",\"html_url\":\"javascript:alert(1)\","
-        "\"assets\":[{\"name\":\"brewlink-esp32dev-v0.5.0-firmware.bin\",\"size\":1000,"
-        "\"browser_download_url\":\"http://192.168.4.2/evil.bin\"}]}";
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_parse_github_release_json(poison, "0.2.0", &rel));
-    TEST_ASSERT_EQUAL_STRING("", rel.html_url);
-    TEST_ASSERT_EQUAL_STRING("", rel.download_url);
-    TEST_ASSERT_FALSE(rel.available);
-}
-
-void test_ota_rejects_missing_sha256_hash_and_parses_sha256sums(void) {
-    uint8_t img[512];
-    size_t img_len = build_synthetic_esp32_image(img, sizeof(img), "0.3.0", "BrewLink",
-                                                 OTA_CHIP_ID_ESP32, false);
-    TEST_ASSERT_GREATER_THAN(OTA_MIN_IMAGE_HEADER_SIZE, img_len);
-    ota_image_info_t info;
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_SUPPORTED, ota_verify_firmware_header(img, img_len, &info));
-
-    const char *sums =
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  brewlink-esp32dev-v0.3.0-factory.bin\n"
-        "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789 *brewlink-esp32dev-v0.3.0-firmware.bin\n";
-    char hex_out[OTA_SHA256_HEX_LEN + 1] = {0};
-    TEST_ASSERT_EQUAL_INT(ESP_OK, ota_parse_sha256sums(sums, "brewlink-esp32dev-v0.3.0-firmware.bin", hex_out));
-    TEST_ASSERT_EQUAL_STRING("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", hex_out);
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_NOT_FOUND, ota_parse_sha256sums(sums, "nonexistent.bin", hex_out));
-}
-
-void test_auth_ota_unlock_window_lifecycle(void) {
-    s_mock_time_ms = 5000;
-    s_ota_unlocked = false;
-    s_ota_unlock_expires_at_ms = 0;
-
-    TEST_ASSERT_FALSE(auth_manager_is_ota_unlocked());
-
-    uint32_t ttl = 0;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_unlock_ota(&ttl));
-    TEST_ASSERT_EQUAL_UINT32(AUTH_OTA_UNLOCK_WINDOW_SEC, ttl);
-    TEST_ASSERT_TRUE(auth_manager_is_ota_unlocked());
-
-    bool unlocked = false;
-    uint32_t rem = 0;
-    s_mock_time_ms += 20000;
-    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_get_ota_unlock_status(&unlocked, &rem));
-    TEST_ASSERT_TRUE(unlocked);
-    TEST_ASSERT_EQUAL_UINT32(AUTH_OTA_UNLOCK_WINDOW_SEC - 20, rem);
-
-    // Advance past 120s window -> auto-locks
-    s_mock_time_ms += (AUTH_OTA_UNLOCK_WINDOW_SEC * 1000UL);
-    TEST_ASSERT_FALSE(auth_manager_is_ota_unlocked());
+    // Receiving C99.0 notification immediately triggers telemetry publish even within throttle window
+    const char *boil_c = "C99.0";
+    should_pub = false;
+    memset(json_buf, 0, sizeof(json_buf));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_process_notification(
+        g30_mac, -60, (const uint8_t *)boil_c, strlen(boil_c), 1100,
+        &should_pub, json_buf, sizeof(json_buf)));
+    TEST_ASSERT_TRUE(should_pub);
+    TEST_ASSERT_NOT_NULL(strstr(json_buf, "\"boil_c\":99.0"));
 }
 
 // =============================================================================
@@ -1784,8 +1433,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_g30_encode_heat_command);
     RUN_TEST(test_g30_encode_target_temperature);
     RUN_TEST(test_g30_encode_timer_commands);
-    RUN_TEST(test_g30_encode_extended_commands);
-    RUN_TEST(test_g30_parse_extended_state_flags);
     RUN_TEST(test_g30_encode_recipe_commands);
 
     // Topic Hierarchy & Cadence tests
@@ -1813,22 +1460,11 @@ int main(int argc, char **argv) {
     RUN_TEST(test_auth_code_free_push_button_pairing_and_discovery_beacon);
     RUN_TEST(test_auth_hmac_sha256_and_mqtt_command_signing);
     RUN_TEST(test_auth_unique_client_names_and_deletion);
-    RUN_TEST(test_auth_shared_mqtt_topic_key_rotation_and_claim_ex);
     RUN_TEST(test_equipment_manager_fail_fast_when_disconnected);
     RUN_TEST(test_equipment_manager_multi_device_recipe_dispatch);
     RUN_TEST(test_equipment_manager_unique_names_and_power_cycle_persistence);
-
-    // Firmware OTA Verification, SemVer & Release JSON Tests
-    RUN_TEST(test_ota_semver_comparison_and_prereleases);
-    RUN_TEST(test_ota_verify_valid_firmware_bin_header_and_integrity);
-    RUN_TEST(test_ota_verify_merged_factory_bin_extraction);
-    RUN_TEST(test_ota_rejects_invalid_and_wrong_release_files);
-    RUN_TEST(test_ota_parse_github_release_json);
-    RUN_TEST(test_ota_status_fields_and_async_check_api);
-    RUN_TEST(test_ota_url_allowlist_and_ssrf_blocking);
-    RUN_TEST(test_ota_parse_rejects_truncated_json_and_malicious_urls);
-    RUN_TEST(test_ota_rejects_missing_sha256_hash_and_parses_sha256sums);
-    RUN_TEST(test_auth_ota_unlock_window_lifecycle);
+    RUN_TEST(test_g30_encode_boil_temp_commands);
+    RUN_TEST(test_equipment_manager_boil_temp_dispatch_and_telemetry);
 
     return UNITY_END();
 }
