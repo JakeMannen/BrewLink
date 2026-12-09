@@ -39,7 +39,7 @@ const char* g30_get_interaction_message(uint8_t code) {
 }
 
 // Resolve contextual interaction message and stage badge from G30 controller telemetry
-static void g30_resolve_interaction_message(g30_state_t *state, uint8_t code) {
+static void g30_resolve_interaction_message(unified_boiler_state_t *state, uint8_t code) {
     if (state == NULL) {
         return;
     }
@@ -172,7 +172,7 @@ esp_err_t g30_format_padded_cmd(const char *cmd_str, char out_buf[G30_COMMAND_LE
 // =============================================================================
 // Command Encoder (Unified Command -> G30 19-Byte Command)
 // =============================================================================
-esp_err_t g30_encode_command(const g30_command_t *cmd, char out_buf[G30_COMMAND_LEN + 1]) {
+esp_err_t g30_encode_command(const unified_command_t *cmd, char out_buf[G30_COMMAND_LEN + 1]) {
     if (cmd == NULL || out_buf == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -181,15 +181,15 @@ esp_err_t g30_encode_command(const g30_command_t *cmd, char out_buf[G30_COMMAND_
     memset(raw_cmd, 0, sizeof(raw_cmd));
 
     switch (cmd->action) {
-        case G30_CMD_ACTION_SET_PUMP:
+        case CMD_ACTION_SET_PUMP:
             snprintf(raw_cmd, sizeof(raw_cmd), "%s", cmd->params.pump_state ? "L1" : "L0");
             break;
 
-        case G30_CMD_ACTION_SET_HEAT:
+        case CMD_ACTION_SET_HEAT:
             snprintf(raw_cmd, sizeof(raw_cmd), "%s", cmd->params.heat.heat_state ? "K1" : "K0");
             break;
 
-        case G30_CMD_ACTION_SET_TARGET_TEMP:
+        case CMD_ACTION_SET_TARGET_TEMP:
             // Format: "$XX.X," or "$XX," - trailing comma is mandatory
             if ((int)(cmd->params.target_temp_c * 10) % 10 == 0) {
                 snprintf(raw_cmd, sizeof(raw_cmd), "$%u,", (unsigned int)cmd->params.target_temp_c);
@@ -198,61 +198,55 @@ esp_err_t g30_encode_command(const g30_command_t *cmd, char out_buf[G30_COMMAND_
             }
             break;
 
-        case G30_CMD_ACTION_SET_TIMER:
+        case CMD_ACTION_SET_TIMER:
             snprintf(raw_cmd, sizeof(raw_cmd), "S%u", cmd->params.timer_duration_min);
             break;
 
-        case G30_CMD_ACTION_TOGGLE_TIMER:
-        case G30_CMD_ACTION_PAUSE_TIMER:
-        case G30_CMD_ACTION_RESUME_TIMER:
+        case CMD_ACTION_PAUSE_TIMER:
+        case CMD_ACTION_RESUME_TIMER:
             snprintf(raw_cmd, sizeof(raw_cmd), "G");
             break;
 
-        case G30_CMD_ACTION_CANCEL_TIMER:
+        case CMD_ACTION_CANCEL_TIMER:
             snprintf(raw_cmd, sizeof(raw_cmd), "C");
             break;
 
-        case G30_CMD_ACTION_ACK_INTERACTION:
+        case CMD_ACTION_ACK_INTERACTION:
             snprintf(raw_cmd, sizeof(raw_cmd), "I");
             break;
 
-        case G30_CMD_ACTION_DISMISS_ALERT:
+        case CMD_ACTION_DISMISS_ALERT:
             snprintf(raw_cmd, sizeof(raw_cmd), "A");
             break;
 
-        case G30_CMD_ACTION_PRESS_SET:
+        case CMD_ACTION_PRESS_SET:
             snprintf(raw_cmd, sizeof(raw_cmd), "T");
             break;
 
-        case G30_CMD_ACTION_DISMISS_SPARGE_ALERT:
+        case CMD_ACTION_DISMISS_SPARGE_ALERT:
             snprintf(raw_cmd, sizeof(raw_cmd), "V");
             break;
 
-        case G30_CMD_ACTION_CANCEL_SESSION:
+        case CMD_ACTION_CANCEL_SESSION:
             snprintf(raw_cmd, sizeof(raw_cmd), "Q1");
             break;
 
-        case G30_CMD_ACTION_TEMP_UP:
-            snprintf(raw_cmd, sizeof(raw_cmd), "U");
+        case CMD_ACTION_SET_BOIL_TEMP: {
+            // Format: "E{Temp}" (no trailing comma; integer if whole number, 1 decimal otherwise)
+            if (cmd->params.boil_temp_c < 80.0f || cmd->params.boil_temp_c > 105.0f) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            int tenths = (int)(cmd->params.boil_temp_c * 10.0f + 0.5f);
+            if (tenths % 10 == 0) {
+                snprintf(raw_cmd, sizeof(raw_cmd), "E%d", tenths / 10);
+            } else {
+                snprintf(raw_cmd, sizeof(raw_cmd), "E%.1f", (float)tenths / 10.0f);
+            }
             break;
+        }
 
-        case G30_CMD_ACTION_TEMP_DOWN:
-            snprintf(raw_cmd, sizeof(raw_cmd), "D");
-            break;
-
-        case G30_CMD_ACTION_DELAYED_HEAT:
-            // Format: "B{minutes},{seconds},"
-            snprintf(raw_cmd, sizeof(raw_cmd), "B%u,%u,",
-                     (unsigned int)cmd->params.delayed_heat.minutes,
-                     (unsigned int)cmd->params.delayed_heat.seconds);
-            break;
-
-        case G30_CMD_ACTION_DISCONNECT_MANUAL:
-            snprintf(raw_cmd, sizeof(raw_cmd), "Q0");
-            break;
-
-        case G30_CMD_ACTION_DISCONNECT_AUTO:
-            snprintf(raw_cmd, sizeof(raw_cmd), "Q2");
+        case CMD_ACTION_QUERY_BOIL_TEMP:
+            snprintf(raw_cmd, sizeof(raw_cmd), "M");
             break;
 
         default:
@@ -267,7 +261,7 @@ esp_err_t g30_encode_command(const g30_command_t *cmd, char out_buf[G30_COMMAND_
 // =============================================================================
 
 // Line 1: Main Header: R{boil_min},{step_count},{mash_water},{sparge_water},
-esp_err_t g30_encode_recipe_header(const g30_recipe_t *recipe, char out_buf[G30_COMMAND_LEN + 1]) {
+esp_err_t g30_encode_recipe_header(const unified_recipe_t *recipe, char out_buf[G30_COMMAND_LEN + 1]) {
     if (recipe == NULL || out_buf == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -346,7 +340,7 @@ esp_err_t g30_encode_recipe_boil_stop(uint16_t boil_time_remaining_min, char out
 }
 
 // Mash Step: {temp_c}:{duration_min}
-esp_err_t g30_encode_recipe_mash_step(const g30_mash_step_t *step, char out_buf[G30_COMMAND_LEN + 1]) {
+esp_err_t g30_encode_recipe_mash_step(const unified_mash_step_t *step, char out_buf[G30_COMMAND_LEN + 1]) {
     if (step == NULL || out_buf == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -364,7 +358,7 @@ esp_err_t g30_encode_recipe_mash_step(const g30_mash_step_t *step, char out_buf[
 // Notification Parser (BLE Notification ASCII -> Unified State)
 // =============================================================================
 esp_err_t g30_parse_notification(const uint8_t *data, size_t len,
-                                 g30_state_t *state,
+                                 unified_boiler_state_t *state,
                                  g30_notification_type_t *out_type) {
     if (data == NULL || len == 0 || state == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -406,9 +400,6 @@ esp_err_t g30_parse_notification(const uint8_t *data, size_t len,
                 state->pump_active = (pump == 1);
                 state->auto_mode = (auto_m == 1);
                 state->ramp_active = (ramp == 1);
-                if (count >= 8) {
-                    state->delayed_heat = (del == 1);
-                }
                 state->stage.step_index = (uint8_t)stage;
 
                 bool at_preheat_stage = (state->stage.step_name[0] == '\0' ||
@@ -470,14 +461,11 @@ esp_err_t g30_parse_notification(const uint8_t *data, size_t len,
         }
 
         case G30_NOTIF_POWER_FLAGS: { // W{PwrPct},{Paused},{StepMash},{Interrupted},{ManualPwr},{SpargeAlert}
-            int pwr = 0, paused = 0, step_mash = 0, interrupted = 0, manual_pwr = 0, sparge_alert = 0;
-            int count = sscanf(payload, "%d,%d,%d,%d,%d,%d", &pwr, &paused, &step_mash, &interrupted, &manual_pwr, &sparge_alert);
+            int pwr = 0, paused = 0;
+            int count = sscanf(payload, "%d,%d", &pwr, &paused);
             if (count >= 2) {
                 state->heat_power_pct = (uint8_t)pwr;
                 state->timer.paused = (paused == 1);
-                if (count >= 4) state->interrupted = (interrupted == 1);
-                if (count >= 5) state->manual_power = (manual_pwr == 1);
-                if (count >= 6) state->sparge_alert = (sparge_alert == 1);
             } else {
                 return ESP_ERR_INVALID_ARG;
             }
@@ -507,12 +495,7 @@ esp_err_t g30_parse_notification(const uint8_t *data, size_t len,
         }
 
         case G30_NOTIF_ERROR: { // E{ErrorCode}
-            int err_code = 0;
-            if (sscanf(payload, "%d", &err_code) == 1 && err_code >= 0 && err_code <= 255) {
-                state->error_code = (uint8_t)err_code;
-            } else {
-                return ESP_ERR_INVALID_ARG;
-            }
+            // Error logged
             break;
         }
 
