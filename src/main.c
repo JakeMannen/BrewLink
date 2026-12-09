@@ -23,13 +23,12 @@
 #include "cJSON.h"
 
 #include "config.h"
-#include "g30_schema.h"
+#include "unified_schema.h"
 #include "grainfather_g30.h"
 #include "g30_controller.h"
 #include "config_store.h"
 #include "auth_manager.h"
 #include "equipment_manager.h"
-#include "ota_manager.h"
 #include "wifi_manager.h"
 #include "mqtt_manager.h"
 #include "ble_manager.h"
@@ -48,8 +47,8 @@ static SemaphoreHandle_t s_g30_state_mutex = NULL;
 static char s_gateway_id[GATEWAY_ID_MAX_LEN] = {0};
 
 // Cached unified state for the Grainfather G30 (kept synchronized with equipment_manager)
-static g30_state_t s_g30_state;
-static g30_state_t s_prev_state;
+static unified_boiler_state_t s_g30_state;
+static unified_boiler_state_t s_prev_state;
 static uint32_t s_last_telemetry_pub_ms = 0;
 
 // Helper: parse MAC string (e.g. "C44F331A8B22" or "C4:4F:33:1A:8B:22") into 6-byte array
@@ -114,7 +113,7 @@ static void publish_equipment_manifest(const ble_peer_device_t *peer, bool conne
                  "\"power_pct_min\":0,\"power_pct_max\":100},"
                  "\"timestamp_ms\":%lu}",
                  s_gateway_id, mac_str, eq_type_str,
-                 peer->model[0] ? peer->model : (peer->device_name[0] ? peer->device_name : "Grainfather G30"),
+                 peer->device_name[0] ? peer->device_name : "Grainfather G30 Connect",
                  peer->conn_handle, peer->rssi,
                  (peer->equipment_type == EQUIPMENT_TYPE_BOILER) ? "true" : "false",
                  (peer->equipment_type != EQUIPMENT_TYPE_FERMENTER) ? "true" : "false",
@@ -160,7 +159,7 @@ static void on_ble_peer_lifecycle_event(const ble_peer_device_t *peer, bool conn
              peer->addr[3], peer->addr[4], peer->addr[5],
              peer->device_name, connected ? "CONNECTED" : "DISCONNECTED");
 
-    const char *model_str = peer->model[0] ? peer->model : "Grainfather G30";
+    const char *model_str = peer->device_name[0] ? peer->device_name : "Grainfather G30 Connect";
     equipment_manager_on_peer_event(peer->addr,
                                     connected,
                                     peer->equipment_type,
@@ -230,7 +229,7 @@ static void on_ble_cmd_seq_complete(const uint8_t mac[6],
 // -----------------------------------------------------------------------------
 // G30 Controller Public Bridge API (Delegates to Equipment Manager)
 // -----------------------------------------------------------------------------
-esp_err_t g30_controller_get_state(g30_state_t *out_state,
+esp_err_t g30_controller_get_state(unified_boiler_state_t *out_state,
                                    bool *out_connected,
                                    uint8_t out_mac[6],
                                    int8_t *out_rssi) {
@@ -278,7 +277,7 @@ esp_err_t g30_controller_get_state(g30_state_t *out_state,
                 if (out_rssi != NULL) {
                     *out_rssi = peers[i].rssi;
                 }
-                const char *m_str = peers[i].model[0] ? peers[i].model : "Grainfather G30";
+                const char *m_str = peers[i].device_name[0] ? peers[i].device_name : "Grainfather G30 Connect";
                 equipment_manager_on_peer_event(peers[i].addr,
                                                 true,
                                                 EQUIPMENT_TYPE_BOILER,
@@ -307,7 +306,7 @@ esp_err_t g30_controller_get_state(g30_state_t *out_state,
     return ESP_OK;
 }
 
-esp_err_t g30_controller_dispatch_command(const g30_command_t *cmd) {
+esp_err_t g30_controller_dispatch_command(const unified_command_t *cmd) {
     if (cmd == NULL || s_ble_cmd_queue == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -316,7 +315,7 @@ esp_err_t g30_controller_dispatch_command(const g30_command_t *cmd) {
     return equipment_manager_dispatch_command(cmd, resolved_mac);
 }
 
-esp_err_t g30_controller_dispatch_recipe(const g30_recipe_t *recipe) {
+esp_err_t g30_controller_dispatch_recipe(const unified_recipe_t *recipe) {
     if (recipe == NULL || s_ble_cmd_queue == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -436,7 +435,7 @@ static void process_inbound_command(const char *topic, const char *payload, int 
     if (tname_item == NULL && params) tname_item = cJSON_GetObjectItem(params, "equipment_name");
     if (tname_item == NULL) tname_item = cJSON_GetObjectItem(root, "equipment_name");
 
-    g30_command_t cmd;
+    unified_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.equipment_type = eq_type;
     cmd.target_slot = target_slot;
@@ -452,77 +451,64 @@ static void process_inbound_command(const char *topic, const char *payload, int 
     bool is_recipe = false;
 
     if (strcmp(action_str, "set_pump") == 0) {
-        cmd.action = G30_CMD_ACTION_SET_PUMP;
+        cmd.action = CMD_ACTION_SET_PUMP;
         cJSON *state = params ? cJSON_GetObjectItem(params, "state") : NULL;
         cmd.params.pump_state = state ? cJSON_IsTrue(state) : false;
         handled = true;
     } else if (strcmp(action_str, "set_heat") == 0) {
-        cmd.action = G30_CMD_ACTION_SET_HEAT;
+        cmd.action = CMD_ACTION_SET_HEAT;
         cJSON *state = params ? cJSON_GetObjectItem(params, "state") : NULL;
         cJSON *pwr = params ? cJSON_GetObjectItem(params, "power_pct") : NULL;
         cmd.params.heat.heat_state = state ? cJSON_IsTrue(state) : false;
         cmd.params.heat.power_pct = (pwr && cJSON_IsNumber(pwr)) ? (uint8_t)pwr->valueint : 100;
         handled = true;
     } else if (strcmp(action_str, "set_target_temp") == 0) {
-        cmd.action = G30_CMD_ACTION_SET_TARGET_TEMP;
+        cmd.action = CMD_ACTION_SET_TARGET_TEMP;
         cJSON *temp = params ? cJSON_GetObjectItem(params, "temp_c") : NULL;
         cmd.params.target_temp_c = (temp && cJSON_IsNumber(temp)) ? (float)temp->valuedouble : 0.0f;
         handled = true;
+    } else if (strcmp(action_str, "set_boil_temp") == 0) {
+        cmd.action = CMD_ACTION_SET_BOIL_TEMP;
+        cJSON *temp = params ? cJSON_GetObjectItem(params, "temp_c") : NULL;
+        if (!temp && params) {
+            temp = cJSON_GetObjectItem(params, "boil_temp_c");
+        }
+        cmd.params.boil_temp_c = (temp && cJSON_IsNumber(temp)) ? (float)temp->valuedouble : 0.0f;
+        handled = true;
+    } else if (strcmp(action_str, "query_boil_temp") == 0) {
+        cmd.action = CMD_ACTION_QUERY_BOIL_TEMP;
+        handled = true;
     } else if (strcmp(action_str, "set_timer") == 0) {
-        cmd.action = G30_CMD_ACTION_SET_TIMER;
+        cmd.action = CMD_ACTION_SET_TIMER;
         cJSON *dur = params ? cJSON_GetObjectItem(params, "duration_min") : NULL;
         cmd.params.timer_duration_min = (dur && cJSON_IsNumber(dur)) ? (uint16_t)dur->valueint : 0;
         handled = true;
-    } else if (strcmp(action_str, "toggle_timer") == 0) {
-        cmd.action = G30_CMD_ACTION_TOGGLE_TIMER;
-        handled = true;
     } else if (strcmp(action_str, "pause_timer") == 0) {
-        cmd.action = G30_CMD_ACTION_PAUSE_TIMER;
+        cmd.action = CMD_ACTION_PAUSE_TIMER;
         handled = true;
     } else if (strcmp(action_str, "resume_timer") == 0) {
-        cmd.action = G30_CMD_ACTION_RESUME_TIMER;
+        cmd.action = CMD_ACTION_RESUME_TIMER;
         handled = true;
     } else if (strcmp(action_str, "cancel_timer") == 0) {
-        cmd.action = G30_CMD_ACTION_CANCEL_TIMER;
+        cmd.action = CMD_ACTION_CANCEL_TIMER;
         handled = true;
     } else if (strcmp(action_str, "ack_interaction") == 0) {
-        cmd.action = G30_CMD_ACTION_ACK_INTERACTION;
+        cmd.action = CMD_ACTION_ACK_INTERACTION;
         handled = true;
     } else if (strcmp(action_str, "press_set") == 0) {
-        cmd.action = G30_CMD_ACTION_PRESS_SET;
+        cmd.action = CMD_ACTION_PRESS_SET;
         handled = true;
     } else if (strcmp(action_str, "dismiss_alert") == 0) {
-        cmd.action = G30_CMD_ACTION_DISMISS_ALERT;
+        cmd.action = CMD_ACTION_DISMISS_ALERT;
         handled = true;
     } else if (strcmp(action_str, "dismiss_sparge_alert") == 0) {
-        cmd.action = G30_CMD_ACTION_DISMISS_SPARGE_ALERT;
+        cmd.action = CMD_ACTION_DISMISS_SPARGE_ALERT;
         handled = true;
     } else if (strcmp(action_str, "cancel_session") == 0) {
-        cmd.action = G30_CMD_ACTION_CANCEL_SESSION;
+        cmd.action = CMD_ACTION_CANCEL_SESSION;
         handled = true;
-    } else if (strcmp(action_str, "temp_up") == 0) {
-        cmd.action = G30_CMD_ACTION_TEMP_UP;
-        handled = true;
-    } else if (strcmp(action_str, "temp_down") == 0) {
-        cmd.action = G30_CMD_ACTION_TEMP_DOWN;
-        handled = true;
-    } else if (strcmp(action_str, "disconnect_manual") == 0) {
-        cmd.action = G30_CMD_ACTION_DISCONNECT_MANUAL;
-        handled = true;
-    } else if (strcmp(action_str, "disconnect_auto") == 0) {
-        cmd.action = G30_CMD_ACTION_DISCONNECT_AUTO;
-        handled = true;
-    } else if (strcmp(action_str, "delayed_heat") == 0) {
-        cmd.action = G30_CMD_ACTION_DELAYED_HEAT;
-        cJSON *dm = params ? cJSON_GetObjectItem(params, "minutes") : NULL;
-        cJSON *ds = params ? cJSON_GetObjectItem(params, "seconds") : NULL;
-        if (dm && cJSON_IsNumber(dm) && dm->valueint >= 0 && dm->valueint <= 999) {
-            cmd.params.delayed_heat.minutes = (uint16_t)dm->valueint;
-            cmd.params.delayed_heat.seconds = (ds && cJSON_IsNumber(ds) && ds->valueint >= 0 && ds->valueint < 60) ? (uint8_t)ds->valueint : 0;
-            handled = true;
-        }
     } else if (strcmp(action_str, "load_recipe") == 0) {
-        cmd.action = G30_CMD_ACTION_LOAD_RECIPE;
+        cmd.action = CMD_ACTION_LOAD_RECIPE;
         is_recipe = true;
         handled = true;
 
@@ -637,12 +623,11 @@ static void on_mqtt_connection_status_change(bool connected) {
 
         char status_json[320];
         snprintf(status_json, sizeof(status_json),
-                 "{\"status\":\"online\",\"gateway_id\":\"%s\",\"firmware\":\"%s\","
+                 "{\"status\":\"online\",\"gateway_id\":\"%s\",\"firmware\":\"1.0.0\","
                  "\"hardware\":\"ESP-WROOM-32\",\"framework\":\"ESP-IDF v6.1\","
                  "\"ip_address\":\"%s\",\"rssi\":%d,\"max_slots\":%d,"
                  "\"active_peripherals\":%d,\"timestamp_ms\":%lu}",
-                 s_gateway_id, ota_manager_get_current_version(),
-                 wifi_stat.sta_ip, wifi_stat.sta_rssi,
+                 s_gateway_id, wifi_stat.sta_ip, wifi_stat.sta_rssi,
                  BLE_MAX_SIMULTANEOUS_CONNECTIONS,
                  ble_manager_get_connected_count(),
                  (unsigned long)esp_log_timestamp());
@@ -663,7 +648,7 @@ static void on_mqtt_connection_status_change(bool connected) {
                          peers[i].addr[0], peers[i].addr[1], peers[i].addr[2],
                          peers[i].addr[3], peers[i].addr[4], peers[i].addr[5]);
 
-                g30_state_t b_state = s_g30_state;
+                unified_boiler_state_t b_state = s_g30_state;
                 bool g30_conn = false;
                 g30_controller_get_state(&b_state, &g30_conn, NULL, NULL);
 
@@ -676,11 +661,11 @@ static void on_mqtt_connection_status_change(bool connected) {
                          "\"pump\":{\"active\":%s},"
                          "\"timer\":{\"active\":%s,\"paused\":%s,\"remaining_seconds\":%lu,\"total_seconds\":%lu},"
                          "\"stage\":{\"step_index\":%u,\"auto_mode\":%s},"
-                         "\"interaction\":{\"required\":%s,\"code\":%u,\"message\":\"%s\"},\"flags\":{\"delayed_heat\":%s,\"interrupted\":%s,\"manual_power\":%s,\"sparge_alert\":%s},\"error_code\":%u"
+                         "\"interaction\":{\"required\":%s,\"code\":%u,\"message\":\"%s\"}"
                          "},\"timestamp_ms\":%lu}",
                          mac_str,
                          equip_type_to_str(peers[i].equipment_type),
-                         peers[i].model[0] ? peers[i].model : "Grainfather G30",
+                         peers[i].device_name[0] ? peers[i].device_name : "Grainfather G30 Connect",
                          peers[i].rssi,
                          b_state.current_temp_c, b_state.target_temp_c, b_state.boil_temp_c,
                          b_state.heat_active ? "true" : "false",
@@ -696,11 +681,6 @@ static void on_mqtt_connection_status_change(bool connected) {
                          b_state.interaction.required ? "true" : "false",
                          b_state.interaction.code,
                          b_state.interaction.message,
-                         b_state.delayed_heat ? "true" : "false",
-                         b_state.interrupted ? "true" : "false",
-                         b_state.manual_power ? "true" : "false",
-                         b_state.sparge_alert ? "true" : "false",
-                         b_state.error_code,
                          (unsigned long)esp_log_timestamp());
 
                 mqtt_manager_publish_equipment_snapshot(mac_str, snapshot_json);
@@ -784,9 +764,7 @@ static void telemetry_relay_task(void *pvParameters) {
                                         (s_g30_state.interaction.code != s_prev_state.interaction.code) ||
                                         (s_g30_state.timer.active != s_prev_state.timer.active) ||
                                         (s_g30_state.timer.paused != s_prev_state.timer.paused) ||
-                                        (s_g30_state.delayed_heat != s_prev_state.delayed_heat) ||
-                                        (s_g30_state.sparge_alert != s_prev_state.sparge_alert) ||
-                                        (s_g30_state.error_code != s_prev_state.error_code);
+                                        (fabsf(s_g30_state.boil_temp_c - s_prev_state.boil_temp_c) >= 0.05f);
 
                 uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
                 float temp_delta = fabsf(s_g30_state.current_temp_c - s_prev_state.current_temp_c);
@@ -802,7 +780,7 @@ static void telemetry_relay_task(void *pvParameters) {
                              "\"pump\":{\"active\":%s},"
                              "\"timer\":{\"active\":%s,\"paused\":%s,\"remaining_seconds\":%lu,\"total_seconds\":%lu},"
                              "\"stage\":{\"step_index\":%u,\"auto_mode\":%s},"
-                             "\"interaction\":{\"required\":%s,\"code\":%u,\"message\":\"%s\"},\"flags\":{\"delayed_heat\":%s,\"interrupted\":%s,\"manual_power\":%s,\"sparge_alert\":%s},\"error_code\":%u"
+                             "\"interaction\":{\"required\":%s,\"code\":%u,\"message\":\"%s\"}"
                              "},\"timestamp_ms\":%lu}",
                              mac_str, packet.rssi,
                              s_g30_state.current_temp_c, s_g30_state.target_temp_c, s_g30_state.boil_temp_c,
@@ -819,11 +797,6 @@ static void telemetry_relay_task(void *pvParameters) {
                              s_g30_state.interaction.required ? "true" : "false",
                              s_g30_state.interaction.code,
                              s_g30_state.interaction.message,
-                             s_g30_state.delayed_heat ? "true" : "false",
-                             s_g30_state.interrupted ? "true" : "false",
-                             s_g30_state.manual_power ? "true" : "false",
-                             s_g30_state.sparge_alert ? "true" : "false",
-                             s_g30_state.error_code,
                              (unsigned long)packet.timestamp_ms);
 
                     if (mqtt_manager_is_connected()) {
@@ -869,9 +842,9 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
-    // 2. Initialize Persistent Configuration Store & OTA Manager
+    // 2. Initialize Persistent Configuration Store & Security / Pairing Manager
     ESP_ERROR_CHECK(config_store_init());
-    ESP_ERROR_CHECK(ota_manager_init());
+    ESP_ERROR_CHECK(auth_manager_init());
 
     // 3. Derive Gateway Hardware ID
     uint8_t base_mac[6];
@@ -909,25 +882,15 @@ void app_main(void) {
     if (config_store_get_paired_ble(paired_ble) == ESP_OK) {
         for (uint8_t i = 0; i < CONFIG_STORE_MAX_PAIRED_BLE; i++) {
             if (paired_ble[i].active) {
-                const char *restored_model = paired_ble[i].model;
-                const char *restored_name = paired_ble[i].name;
-                const ble_compatible_device_t *compat = NULL;
-                if (ble_compatibility_match_by_name(restored_model[0] ? restored_model : restored_name, &compat) &&
-                    compat != NULL) {
-                    restored_model = compat->model_name;
-                    if (strcasecmp(restored_name, "Grain") == 0) {
-                        restored_name = NULL;
-                    }
-                }
                 uint8_t slot_idx = 0;
                 equipment_manager_register_paired_device(paired_ble[i].addr,
                                                          (equipment_type_t)paired_ble[i].equipment_type,
-                                                         restored_name,
-                                                         restored_model,
+                                                         paired_ble[i].name,
+                                                         paired_ble[i].model,
                                                          &slot_idx);
                 ESP_LOGI(TAG, "Restored paired BLE device [slot %u]: '%s' (%02X:%02X:%02X:%02X:%02X:%02X)",
                          (unsigned int)(slot_idx + 1),
-                         restored_name ? restored_name : restored_model,
+                         paired_ble[i].name,
                          paired_ble[i].addr[0], paired_ble[i].addr[1], paired_ble[i].addr[2],
                          paired_ble[i].addr[3], paired_ble[i].addr[4], paired_ble[i].addr[5]);
             }
@@ -960,14 +923,8 @@ void app_main(void) {
     // 9. Initialize Wi-Fi Subsystem (SoftAP broadcasting if no STA connected)
     ESP_ERROR_CHECK(wifi_manager_init(on_wifi_sta_status_change));
 
-    // 10. Initialize Security / Pairing Manager (after netif, MQTT, and Wi-Fi are ready)
-    ESP_ERROR_CHECK(auth_manager_init());
-
-    // 11. Start Embedded Web Configuration Server on port 80 (Core 0)
+    // 10. Start Embedded Web Configuration Server on port 80 (Core 0)
     ESP_ERROR_CHECK(web_server_start());
-
-    // 12. Schedule deferred OTA rollback confirmation only after full subsystem startup succeeds
-    ota_manager_schedule_boot_confirm();
 
     ESP_LOGI(TAG, "BrewLink Gateway initialization complete! Free Heap: %lu bytes",
              (unsigned long)esp_get_free_heap_size());
