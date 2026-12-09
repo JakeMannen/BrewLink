@@ -21,6 +21,7 @@
 #include "wifi_manager.h"
 #include "mqtt_manager.h"
 #include "ble_manager.h"
+#include "ota_manager.h"
 #include "grainfather_g30.h"
 #include "g30_controller.h"
 #include "web_page.h"
@@ -66,6 +67,210 @@ static equipment_type_t parse_equipment_type_str(const char *str) {
     return EQUIPMENT_TYPE_UNKNOWN;
 }
 
+// Add permissive CORS headers for external browser-based clients
+static void set_cors_headers(httpd_req_t *req) {
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type, Authorization, X-BrewLink-Token");
+}
+
+static esp_err_t api_cors_options_handler(httpd_req_t *req) {
+    set_cors_headers(req);
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+// Bound JSON nesting depth before calling cJSON_Parse to prevent httpd stack overflow
+static bool safe_json_nesting_ok(const char *str, int max_depth) {
+    if (!str) return false;
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    for (const char *p = str; *p != '\0'; p++) {
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (*p == '\\') {
+                esc = true;
+            } else if (*p == '"') {
+                in_str = false;
+            }
+            continue;
+        }
+        if (*p == '"') {
+            in_str = true;
+        } else if (*p == '{' || *p == '[') {
+            depth++;
+            if (depth > max_depth) {
+                return false;
+            }
+        } else if (*p == '}' || *p == ']') {
+            if (depth > 0) depth--;
+        }
+    }
+    return true;
+}
+
+static bool host_matches_gateway(const char *host_hdr) {
+    if (!host_hdr || host_hdr[0] == '\0') {
+        return false;
+    }
+    char host_only[64] = {0};
+    const char *colon = strchr(host_hdr, ':');
+    size_t hlen = colon ? (size_t)(colon - host_hdr) : strlen(host_hdr);
+    if (hlen == 0 || hlen >= sizeof(host_only)) {
+        return false;
+    }
+    memcpy(host_only, host_hdr, hlen);
+    host_only[hlen] = '\0';
+
+    if (strcmp(host_only, "192.168.4.1") == 0) {
+        return true;
+    }
+
+    wifi_mgr_status_t wstat;
+    memset(&wstat, 0, sizeof(wstat));
+    if (wifi_manager_get_status(&wstat) == ESP_OK &&
+        wstat.sta_ip[0] != '\0' && strcmp(host_only, wstat.sta_ip) == 0) {
+        return true;
+    }
+
+    // Allow mDNS local hostname (e.g. brewlink.local)
+    if (strncasecmp(host_only, "brewlink", 8) == 0) {
+        size_t l = strlen(host_only);
+        if (l > 6 && strcasecmp(host_only + l - 6, ".local") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Protect local Web UI state-changing endpoints against CSRF and DNS rebinding
+static bool verify_local_ui_request(httpd_req_t *req, bool require_json_ct) {
+    char host_hdr[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Host", host_hdr, sizeof(host_hdr)) != ESP_OK ||
+        !host_matches_gateway(host_hdr)) {
+        ESP_LOGW(TAG, "Rejected request with invalid Host header: '%s'", host_hdr);
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Invalid Host header\"}", HTTPD_RESP_USE_STRLEN);
+        return false;
+    }
+
+    char origin_hdr[96] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Origin", origin_hdr, sizeof(origin_hdr)) == ESP_OK &&
+        origin_hdr[0] != '\0') {
+        char expected_http[80];
+        char expected_https[80];
+        snprintf(expected_http, sizeof(expected_http), "http://%s", host_hdr);
+        snprintf(expected_https, sizeof(expected_https), "https://%s", host_hdr);
+        if (strcasecmp(origin_hdr, expected_http) != 0 &&
+            strcasecmp(origin_hdr, expected_https) != 0) {
+            ESP_LOGW(TAG, "Rejected cross-origin request: Origin='%s' Host='%s'", origin_hdr, host_hdr);
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Cross-origin request forbidden\"}", HTTPD_RESP_USE_STRLEN);
+            return false;
+        }
+    }
+
+    char xreq[16] = {0};
+    bool has_custom_hdr = (httpd_req_get_hdr_value_str(req, "X-BrewLink-Req", xreq, sizeof(xreq)) == ESP_OK &&
+                           strcmp(xreq, "1") == 0);
+
+    char ct[64] = {0};
+    bool has_ct = (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof(ct)) == ESP_OK);
+    if (require_json_ct && req->content_len > 0) {
+        if (!has_ct || strncasecmp(ct, "application/json", 16) != 0) {
+            httpd_resp_set_status(req, "415 Unsupported Media Type");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Content-Type must be application/json\"}", HTTPD_RESP_USE_STRLEN);
+            return false;
+        }
+    } else if (!has_custom_hdr) {
+        // Without custom header (which triggers CORS preflight), reject CORS simple content types
+        if (has_ct &&
+            (strncasecmp(ct, "text/plain", 10) == 0 ||
+             strncasecmp(ct, "multipart/form-data", 19) == 0 ||
+             strncasecmp(ct, "application/x-www-form-urlencoded", 33) == 0)) {
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Missing X-BrewLink-Req header\"}", HTTPD_RESP_USE_STRLEN);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Require physical BOOT-button presence (120s OTA unlock window) or valid paired Bearer api_token
+static bool verify_ota_authorization(httpd_req_t *req) {
+    if (auth_manager_is_ota_unlocked()) {
+        return true;
+    }
+
+    char hdr_buf[128] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Authorization", hdr_buf, sizeof(hdr_buf)) == ESP_OK &&
+        auth_manager_verify_token(hdr_buf)) {
+        return true;
+    }
+    if (httpd_req_get_hdr_value_str(req, "X-BrewLink-Token", hdr_buf, sizeof(hdr_buf)) == ESP_OK &&
+        auth_manager_verify_token(hdr_buf)) {
+        return true;
+    }
+
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(
+        req,
+        "{\"status\":\"error\",\"error_code\":\"OTA_LOCKED\","
+        "\"error\":\"OTA flashing is locked. Press and hold the physical BOOT button on the ESP32 for 3 seconds to unlock (120s window).\"}",
+        HTTPD_RESP_USE_STRLEN
+    );
+    return false;
+}
+
+static size_t decode_hex_bytes(const char *hex_str, uint8_t *out, size_t max_out) {
+    if (!hex_str || !out || max_out == 0) return 0;
+    size_t slen = strlen(hex_str);
+    if (slen == 0 || (slen % 2U) != 0U || (slen / 2U) > max_out) return 0;
+    for (size_t i = 0; i < slen; i += 2U) {
+        if (!isxdigit((unsigned char)hex_str[i]) || !isxdigit((unsigned char)hex_str[i + 1U])) {
+            return 0;
+        }
+        char pair[3] = { hex_str[i], hex_str[i + 1U], '\0' };
+        out[i / 2U] = (uint8_t)strtoul(pair, NULL, 16);
+    }
+    return slen / 2U;
+}
+
+// Read the full HTTP request body into buf (handles TCP fragmentation and transient timeouts)
+static int recv_req_body_all(httpd_req_t *req, char *buf, size_t max_len) {
+    int total_len = req->content_len;
+    if (total_len < 0 || (size_t)total_len >= max_len) {
+        return -1;
+    }
+    int received = 0;
+    int timeouts = 0;
+    while (received < total_len) {
+        int r = httpd_req_recv(req, buf + received, total_len - received);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            timeouts++;
+            if (timeouts > 5) {
+                return -1;
+            }
+            continue;
+        }
+        if (r <= 0) {
+            return -1;
+        }
+        received += r;
+        timeouts = 0;
+    }
+    buf[received] = '\0';
+    return received;
+}
+
 // Verify HTTP/WebSocket authentication via Authorization header, X-BrewLink-Token, or ?token=
 static bool verify_external_request_auth(httpd_req_t *req) {
     bool is_paired = false;
@@ -104,9 +309,9 @@ static bool verify_external_request_auth(httpd_req_t *req) {
     return true;
 }
 
-// Helper: parse a cJSON recipe object into unified_recipe_t
-static void parse_json_recipe_object(cJSON *rec, unified_recipe_t *out_recipe) {
-    memset(out_recipe, 0, sizeof(unified_recipe_t));
+// Helper: parse a cJSON recipe object into g30_recipe_t
+static void parse_json_recipe_object(cJSON *rec, g30_recipe_t *out_recipe) {
+    memset(out_recipe, 0, sizeof(g30_recipe_t));
     if (rec == NULL) return;
 
     cJSON *name_item = cJSON_GetObjectItem(rec, "name");
@@ -203,7 +408,7 @@ static cJSON *serialize_equipment_slot_cjson(const equipment_slot_t *slot, uint8
 
     cJSON *st = cJSON_AddObjectToObject(item, "state");
     if (slot->equipment_type == EQUIPMENT_TYPE_BOILER) {
-        const unified_boiler_state_t *b = &slot->state.boiler;
+        const g30_state_t *b = &slot->state.boiler;
         cJSON_AddNumberToObject(st, "current_temp_c", (double)b->current_temp_c);
         cJSON_AddNumberToObject(st, "target_temp_c", (double)b->target_temp_c);
         cJSON_AddNumberToObject(st, "boil_temp_c", (double)b->boil_temp_c);
@@ -212,6 +417,11 @@ static cJSON *serialize_equipment_slot_cjson(const equipment_slot_t *slot, uint8
         cJSON_AddBoolToObject(st, "pump_active", b->pump_active);
         cJSON_AddBoolToObject(st, "auto_mode", b->auto_mode);
         cJSON_AddBoolToObject(st, "ramp_active", b->ramp_active);
+        cJSON_AddBoolToObject(st, "delayed_heat", b->delayed_heat);
+        cJSON_AddBoolToObject(st, "interrupted", b->interrupted);
+        cJSON_AddBoolToObject(st, "manual_power", b->manual_power);
+        cJSON_AddBoolToObject(st, "sparge_alert", b->sparge_alert);
+        cJSON_AddNumberToObject(st, "error_code", b->error_code);
 
         cJSON *tm = cJSON_AddObjectToObject(st, "timer");
         cJSON_AddBoolToObject(tm, "active", b->timer.active);
@@ -228,13 +438,13 @@ static cJSON *serialize_equipment_slot_cjson(const equipment_slot_t *slot, uint8
         cJSON_AddNumberToObject(ia, "code", b->interaction.code);
         cJSON_AddStringToObject(ia, "message", b->interaction.message[0] ? b->interaction.message : "Normal operation");
     } else if (slot->equipment_type == EQUIPMENT_TYPE_FERMENTER) {
-        const unified_fermenter_state_t *f = &slot->state.fermenter;
+        const placeholder_fermenter_state_t *f = &slot->state.fermenter;
         cJSON_AddNumberToObject(st, "beer_temp_c", (double)f->beer_temp_c);
         cJSON_AddNumberToObject(st, "chamber_temp_c", (double)f->chamber_temp_c);
         cJSON_AddNumberToObject(st, "target_temp_c", (double)f->target_temp_c);
         cJSON_AddNumberToObject(st, "gravity_sg", (double)f->gravity_sg);
     } else if (slot->equipment_type == EQUIPMENT_TYPE_COOLER_HEATER) {
-        const unified_cooler_heater_state_t *c = &slot->state.cooler;
+        const placeholder_cooler_state_t *c = &slot->state.cooler;
         cJSON_AddNumberToObject(st, "reservoir_temp_c", (double)c->reservoir_temp_c);
         cJSON_AddNumberToObject(st, "current_temp_c", (double)c->zones[0].current_temp_c);
         cJSON_AddNumberToObject(st, "target_temp_c", (double)c->zones[0].target_temp_c);
@@ -250,6 +460,9 @@ static cJSON *serialize_equipment_slot_cjson(const equipment_slot_t *slot, uint8
 static esp_err_t root_get_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Content-Security-Policy", "frame-ancestors 'none'");
     return httpd_resp_send(req, PAGE_INDEX_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
@@ -317,11 +530,14 @@ static esp_err_t api_status_get_handler(httpd_req_t *req) {
     cJSON_AddNumberToObject(sys, "uptime_s", (double)(esp_timer_get_time() / 1000000ULL));
     cJSON_AddNumberToObject(sys, "free_heap", esp_get_free_heap_size());
     cJSON_AddNumberToObject(sys, "min_free_heap", esp_get_minimum_free_heap_size());
+    cJSON_AddStringToObject(sys, "firmware_version", ota_manager_get_current_version());
+    cJSON_AddStringToObject(sys, "running_partition", ota_manager_get_running_partition());
 
     char *json_str = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
 
     httpd_resp_set_type(req, "application/json");
+    set_cors_headers(req);
     esp_err_t ret = httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
     free(json_str);
     return ret;
@@ -333,6 +549,7 @@ static esp_err_t api_status_get_handler(httpd_req_t *req) {
 
 // GET /api/pair/status
 static esp_err_t api_pair_status_get_handler(httpd_req_t *req) {
+    set_cors_headers(req);
     bool open = false;
     char pin[AUTH_PAIRING_PIN_LEN + 1] = {0};
     uint32_t rem = 0;
@@ -373,6 +590,9 @@ static esp_err_t api_pair_status_get_handler(httpd_req_t *req) {
 
 // POST /api/pair/start - Open 60-second pairing window and generate 6-digit PIN
 static esp_err_t api_pair_start_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, false)) {
+        return ESP_OK;
+    }
     char pin[AUTH_PAIRING_PIN_LEN + 1] = {0};
     uint32_t ttl = 0;
     auth_manager_start_pairing(pin, &ttl);
@@ -387,6 +607,7 @@ static esp_err_t api_pair_start_post_handler(httpd_req_t *req) {
 
 // POST /api/pair/claim - Claim pairing window (code-free push-button or optional 6-digit PIN) for persistent API Token & MQTT Topic Key
 static esp_err_t api_pair_claim_post_handler(httpd_req_t *req) {
+    set_cors_headers(req);
     char buf[256];
     int remaining = req->content_len;
     if (remaining < 0 || remaining >= (int)sizeof(buf)) {
@@ -399,12 +620,11 @@ static esp_err_t api_pair_claim_post_handler(httpd_req_t *req) {
     const char *cname = "BeerXML-System";
 
     if (remaining > 0) {
-        int ret = httpd_req_recv(req, buf, remaining);
+        int ret = recv_req_body_all(req, buf, sizeof(buf));
         if (ret <= 0) {
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
             return ESP_FAIL;
         }
-        buf[ret] = '\0';
 
         root = cJSON_Parse(buf);
         if (root == NULL) {
@@ -428,8 +648,9 @@ static esp_err_t api_pair_claim_post_handler(httpd_req_t *req) {
 
     char token[CONFIG_STORE_TOKEN_MAX_LEN] = {0};
     char topic_key[CONFIG_STORE_TOPIC_KEY_MAX_LEN] = {0};
+    char assigned_name[CONFIG_STORE_CLIENT_NAME_MAX_LEN] = {0};
 
-    esp_err_t err = auth_manager_claim_pin(pin_str, cname, token, topic_key);
+    esp_err_t err = auth_manager_claim_pin_ex(pin_str, cname, token, topic_key, assigned_name);
     if (root) {
         cJSON_Delete(root);
     }
@@ -438,19 +659,32 @@ static esp_err_t api_pair_claim_post_handler(httpd_req_t *req) {
         httpd_resp_set_status(req, "403 Forbidden");
         httpd_resp_set_type(req, "application/json");
         return httpd_resp_send(req, "{\"status\":\"error\",\"error_code\":\"PAIRING_WINDOW_CLOSED\",\"message\":\"Pairing window is not open or has expired\"}", HTTPD_RESP_USE_STRLEN);
-    } else if (err != ESP_OK) {
+    } else if (err == ESP_ERR_INVALID_ARG) {
         httpd_resp_set_status(req, "401 Unauthorized");
         httpd_resp_set_type(req, "application/json");
         return httpd_resp_send(req, "{\"status\":\"error\",\"error_code\":\"INVALID_PIN\",\"message\":\"Invalid pairing PIN\"}", HTTPD_RESP_USE_STRLEN);
+    } else if (err != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"status\":\"error\",\"error_code\":\"PAIRING_SAVE_FAILED\",\"message\":\"Failed to persist pairing credentials\"}", HTTPD_RESP_USE_STRLEN);
     }
 
     wifi_mgr_status_t wifi_stat;
+    memset(&wifi_stat, 0, sizeof(wifi_stat));
     wifi_manager_get_status(&wifi_stat);
     brewlink_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
     config_store_get(&cfg);
 
     const char *gw_id = mqtt_manager_get_gateway_id();
-    const char *ip_str = wifi_stat.sta_connected ? wifi_stat.sta_ip : "192.168.4.1";
+    const char *ip_str = (wifi_stat.sta_connected && wifi_stat.sta_ip[0] != '\0') ? wifi_stat.sta_ip : "192.168.4.1";
+
+    // If client connected via SoftAP (Host: 192.168.4.1), keep ws_url reachable on SoftAP
+    char host_hdr[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Host", host_hdr, sizeof(host_hdr)) == ESP_OK &&
+        strncmp(host_hdr, "192.168.4.1", 11) == 0) {
+        ip_str = "192.168.4.1";
+    }
 
     char ws_url[96];
     snprintf(ws_url, sizeof(ws_url), "ws://%s/ws", ip_str);
@@ -463,7 +697,7 @@ static esp_err_t api_pair_claim_post_handler(httpd_req_t *req) {
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "status", "paired");
     cJSON_AddStringToObject(resp, "gateway_id", gw_id);
-    cJSON_AddStringToObject(resp, "client_name", cfg.paired_client_name);
+    cJSON_AddStringToObject(resp, "client_name", assigned_name[0] ? assigned_name : cfg.paired_client_name);
     cJSON_AddStringToObject(resp, "api_token", token);
     cJSON_AddStringToObject(resp, "ws_url", ws_url);
     cJSON_AddStringToObject(resp, "mqtt_broker_uri", cfg.mqtt_broker_uri);
@@ -480,18 +714,20 @@ static esp_err_t api_pair_claim_post_handler(httpd_req_t *req) {
 
 // POST /api/pair/delete - Delete a paired external client by unique name (or all if omitted/empty)
 static esp_err_t api_pair_delete_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
     char buf[160] = {0};
     int remaining = req->content_len;
-    if (remaining >= (int)sizeof(buf)) {
+    if (remaining < 0 || remaining >= (int)sizeof(buf)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Payload too large");
         return ESP_FAIL;
     }
 
     char target_client[CONFIG_STORE_CLIENT_NAME_MAX_LEN] = {0};
     if (remaining > 0) {
-        int ret = httpd_req_recv(req, buf, remaining);
+        int ret = recv_req_body_all(req, buf, sizeof(buf));
         if (ret > 0) {
-            buf[ret] = '\0';
             cJSON *root = cJSON_Parse(buf);
             if (root != NULL) {
                 cJSON *name_item = cJSON_GetObjectItem(root, "client_name");
@@ -523,6 +759,7 @@ static esp_err_t api_pair_delete_post_handler(httpd_req_t *req) {
 
 // GET /api/equipment - List all paired/connected BLE equipment across all slots
 static esp_err_t api_equipment_get_handler(httpd_req_t *req) {
+    set_cors_headers(req);
     if (!verify_external_request_auth(req)) {
         httpd_resp_set_status(req, "401 Unauthorized");
         httpd_resp_set_type(req, "application/json");
@@ -559,6 +796,7 @@ static esp_err_t api_equipment_get_handler(httpd_req_t *req) {
 
 // POST /api/equipment/recipe - Dispatch Unified Recipe to any connected equipment (Boiler, Fermenter, Cooler)
 static esp_err_t api_equipment_recipe_post_handler(httpd_req_t *req) {
+    set_cors_headers(req);
     if (!verify_external_request_auth(req)) {
         httpd_resp_set_status(req, "401 Unauthorized");
         httpd_resp_set_type(req, "application/json");
@@ -633,7 +871,7 @@ static esp_err_t api_equipment_recipe_post_handler(httpd_req_t *req) {
     if (rec_obj == NULL) rec_obj = cJSON_GetObjectItem(root, "recipe");
     if (rec_obj == NULL) rec_obj = scope;
 
-    unified_recipe_t recipe;
+    g30_recipe_t recipe;
     parse_json_recipe_object(rec_obj, &recipe);
     cJSON_Delete(root);
 
@@ -682,9 +920,9 @@ static esp_err_t api_equipment_recipe_post_handler(httpd_req_t *req) {
     return httpd_resp_send(req, resp_buf, HTTPD_RESP_USE_STRLEN);
 }
 
-// Helper: parse control JSON and populate unified_command_t
-static bool parse_json_control_command(cJSON *root, unified_command_t *cmd) {
-    memset(cmd, 0, sizeof(unified_command_t));
+// Helper: parse control JSON and populate g30_command_t
+static bool parse_json_control_command(cJSON *root, g30_command_t *cmd) {
+    memset(cmd, 0, sizeof(g30_command_t));
 
     cJSON *req_id_item = cJSON_GetObjectItem(root, "req_id");
     if (req_id_item && cJSON_IsString(req_id_item) && req_id_item->valuestring != NULL) {
@@ -729,26 +967,26 @@ static bool parse_json_control_command(cJSON *root, unified_command_t *cmd) {
 
     const char *action_str = action_item->valuestring;
     if (strcmp(action_str, "set_pump") == 0) {
-        cmd->action = CMD_ACTION_SET_PUMP;
+        cmd->action = G30_CMD_ACTION_SET_PUMP;
         cJSON *st = cJSON_GetObjectItem(scope, "state");
         cmd->params.pump_state = (st && cJSON_IsTrue(st));
         return true;
     } else if (strcmp(action_str, "set_heat") == 0) {
-        cmd->action = CMD_ACTION_SET_HEAT;
+        cmd->action = G30_CMD_ACTION_SET_HEAT;
         cJSON *st = cJSON_GetObjectItem(scope, "state");
         cJSON *pwr = cJSON_GetObjectItem(scope, "power_pct");
         cmd->params.heat.heat_state = (st && cJSON_IsTrue(st));
         cmd->params.heat.power_pct = (pwr && cJSON_IsNumber(pwr)) ? (uint8_t)pwr->valueint : 100;
         return true;
     } else if (strcmp(action_str, "set_target_temp") == 0) {
-        cmd->action = CMD_ACTION_SET_TARGET_TEMP;
+        cmd->action = G30_CMD_ACTION_SET_TARGET_TEMP;
         cJSON *temp = cJSON_GetObjectItem(scope, "temp_c");
         if (temp && cJSON_IsNumber(temp)) {
             cmd->params.target_temp_c = (float)temp->valuedouble;
             return true;
         }
     } else if (strcmp(action_str, "set_boil_temp") == 0) {
-        cmd->action = CMD_ACTION_SET_BOIL_TEMP;
+        cmd->action = G30_CMD_ACTION_SET_BOIL_TEMP;
         cJSON *temp = cJSON_GetObjectItem(scope, "temp_c");
         if (temp == NULL) {
             temp = cJSON_GetObjectItem(scope, "boil_temp_c");
@@ -759,33 +997,58 @@ static bool parse_json_control_command(cJSON *root, unified_command_t *cmd) {
             return true;
         }
     } else if (strcmp(action_str, "query_boil_temp") == 0) {
-        cmd->action = CMD_ACTION_QUERY_BOIL_TEMP;
+        cmd->action = G30_CMD_ACTION_QUERY_BOIL_TEMP;
         return true;
     } else if (strcmp(action_str, "ack_interaction") == 0) {
-        cmd->action = CMD_ACTION_ACK_INTERACTION;
+        cmd->action = G30_CMD_ACTION_ACK_INTERACTION;
         return true;
     } else if (strcmp(action_str, "press_set") == 0) {
-        cmd->action = CMD_ACTION_PRESS_SET;
+        cmd->action = G30_CMD_ACTION_PRESS_SET;
         return true;
     } else if (strcmp(action_str, "dismiss_alert") == 0) {
-        cmd->action = CMD_ACTION_DISMISS_ALERT;
+        cmd->action = G30_CMD_ACTION_DISMISS_ALERT;
         return true;
     } else if (strcmp(action_str, "dismiss_sparge_alert") == 0) {
-        cmd->action = CMD_ACTION_DISMISS_SPARGE_ALERT;
+        cmd->action = G30_CMD_ACTION_DISMISS_SPARGE_ALERT;
         return true;
     } else if (strcmp(action_str, "cancel_session") == 0) {
-        cmd->action = CMD_ACTION_CANCEL_SESSION;
+        cmd->action = G30_CMD_ACTION_CANCEL_SESSION;
         return true;
-    } else if (strcmp(action_str, "toggle_timer") == 0 ||
-               strcmp(action_str, "pause_timer") == 0 ||
-               strcmp(action_str, "resume_timer") == 0) {
-        cmd->action = CMD_ACTION_PAUSE_TIMER;
+    } else if (strcmp(action_str, "temp_up") == 0) {
+        cmd->action = G30_CMD_ACTION_TEMP_UP;
+        return true;
+    } else if (strcmp(action_str, "temp_down") == 0) {
+        cmd->action = G30_CMD_ACTION_TEMP_DOWN;
+        return true;
+    } else if (strcmp(action_str, "disconnect_manual") == 0) {
+        cmd->action = G30_CMD_ACTION_DISCONNECT_MANUAL;
+        return true;
+    } else if (strcmp(action_str, "disconnect_auto") == 0) {
+        cmd->action = G30_CMD_ACTION_DISCONNECT_AUTO;
+        return true;
+    } else if (strcmp(action_str, "delayed_heat") == 0) {
+        cmd->action = G30_CMD_ACTION_DELAYED_HEAT;
+        cJSON *dm = cJSON_GetObjectItem(scope, "minutes");
+        cJSON *ds = cJSON_GetObjectItem(scope, "seconds");
+        if (dm && cJSON_IsNumber(dm) && dm->valueint >= 0 && dm->valueint <= 999) {
+            cmd->params.delayed_heat.minutes = (uint16_t)dm->valueint;
+            cmd->params.delayed_heat.seconds = (ds && cJSON_IsNumber(ds) && ds->valueint >= 0 && ds->valueint < 60) ? (uint8_t)ds->valueint : 0;
+            return true;
+        }
+    } else if (strcmp(action_str, "toggle_timer") == 0) {
+        cmd->action = G30_CMD_ACTION_TOGGLE_TIMER;
+        return true;
+    } else if (strcmp(action_str, "pause_timer") == 0) {
+        cmd->action = G30_CMD_ACTION_PAUSE_TIMER;
+        return true;
+    } else if (strcmp(action_str, "resume_timer") == 0) {
+        cmd->action = G30_CMD_ACTION_RESUME_TIMER;
         return true;
     } else if (strcmp(action_str, "cancel_timer") == 0) {
-        cmd->action = CMD_ACTION_CANCEL_TIMER;
+        cmd->action = G30_CMD_ACTION_CANCEL_TIMER;
         return true;
     } else if (strcmp(action_str, "set_timer") == 0) {
-        cmd->action = CMD_ACTION_SET_TIMER;
+        cmd->action = G30_CMD_ACTION_SET_TIMER;
         cJSON *dur = cJSON_GetObjectItem(scope, "duration_min");
         if (dur && cJSON_IsNumber(dur) && dur->valueint > 0) {
             cmd->params.timer_duration_min = (uint16_t)dur->valueint;
@@ -797,6 +1060,7 @@ static bool parse_json_control_command(cJSON *root, unified_command_t *cmd) {
 
 // POST /api/equipment/control - Equipment-agnostic command endpoint
 static esp_err_t api_equipment_control_post_handler(httpd_req_t *req) {
+    set_cors_headers(req);
     if (!verify_external_request_auth(req)) {
         httpd_resp_set_status(req, "401 Unauthorized");
         httpd_resp_set_type(req, "application/json");
@@ -810,12 +1074,11 @@ static esp_err_t api_equipment_control_post_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    int ret = httpd_req_recv(req, buf, remaining);
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
     if (ret <= 0) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
         return ESP_FAIL;
     }
-    buf[ret] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     if (root == NULL) {
@@ -823,7 +1086,7 @@ static esp_err_t api_equipment_control_post_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    unified_command_t cmd;
+    g30_command_t cmd;
     bool valid = parse_json_control_command(root, &cmd);
     cJSON_Delete(root);
 
@@ -1010,7 +1273,7 @@ static esp_err_t ws_handler(httpd_req_t *req) {
             if (rec_obj == NULL) rec_obj = cJSON_GetObjectItem(root, "recipe");
             if (rec_obj == NULL) rec_obj = scope;
 
-            unified_recipe_t recipe;
+            g30_recipe_t recipe;
             parse_json_recipe_object(rec_obj, &recipe);
             cJSON_Delete(root);
 
@@ -1034,7 +1297,7 @@ static esp_err_t ws_handler(httpd_req_t *req) {
             // Note: Final "success" or mid-transfer "error" cmd_ack is broadcast by BLE sequence completion callback
             return ESP_OK;
         } else {
-            unified_command_t cmd;
+            g30_command_t cmd;
             bool ok = parse_json_control_command(root, &cmd);
             cJSON_Delete(root);
             if (!ok) {
@@ -1100,19 +1363,15 @@ static esp_err_t api_wifi_scan_get_handler(httpd_req_t *req) {
 
 // POST /api/wifi/connect - Connect to Wi-Fi SSID
 static esp_err_t api_wifi_connect_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
     char buf[256];
-    int remaining = req->content_len;
-    if (remaining >= (int)sizeof(buf)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Payload too large");
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 8)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request body");
         return ESP_FAIL;
     }
-
-    int ret = httpd_req_recv(req, buf, remaining);
-    if (ret <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
-        return ESP_FAIL;
-    }
-    buf[ret] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     if (root == NULL) {
@@ -1162,19 +1421,15 @@ static esp_err_t api_mqtt_get_handler(httpd_req_t *req) {
 
 // POST /api/mqtt - Update MQTT broker configuration
 static esp_err_t api_mqtt_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
     char buf[512];
-    int remaining = req->content_len;
-    if (remaining >= (int)sizeof(buf)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Payload too large");
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 8)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request body");
         return ESP_FAIL;
     }
-
-    int ret = httpd_req_recv(req, buf, remaining);
-    if (ret <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
-        return ESP_FAIL;
-    }
-    buf[ret] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     if (root == NULL) {
@@ -1297,19 +1552,15 @@ static esp_err_t api_ble_scan_get_handler(httpd_req_t *req) {
 
 // POST /api/ble/connect - Connect to BLE device by MAC
 static esp_err_t api_ble_connect_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
     char buf[128];
-    int remaining = req->content_len;
-    if (remaining >= (int)sizeof(buf)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Payload too large");
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 8)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request body");
         return ESP_FAIL;
     }
-
-    int ret = httpd_req_recv(req, buf, remaining);
-    if (ret <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
-        return ESP_FAIL;
-    }
-    buf[ret] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     if (root == NULL) {
@@ -1351,19 +1602,15 @@ static esp_err_t api_ble_connect_post_handler(httpd_req_t *req) {
 
 // POST /api/ble/disconnect - Disconnect BLE device
 static esp_err_t api_ble_disconnect_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
     char buf[128];
-    int remaining = req->content_len;
-    if (remaining >= (int)sizeof(buf)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Payload too large");
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 8)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request body");
         return ESP_FAIL;
     }
-
-    int ret = httpd_req_recv(req, buf, remaining);
-    if (ret <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
-        return ESP_FAIL;
-    }
-    buf[ret] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     if (root == NULL) {
@@ -1401,7 +1648,7 @@ static esp_err_t api_ble_disconnect_post_handler(httpd_req_t *req) {
 
 // GET /api/g30/status - Get connected G30 status & telemetry
 static esp_err_t api_g30_status_get_handler(httpd_req_t *req) {
-    unified_boiler_state_t state;
+    g30_state_t state;
     bool connected = false;
     uint8_t mac[6] = {0};
     int8_t rssi = 0;
@@ -1420,7 +1667,7 @@ static esp_err_t api_g30_status_get_handler(httpd_req_t *req) {
         snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
         cJSON_AddStringToObject(root, "mac", mac_str);
-        cJSON_AddStringToObject(root, "model", "Grainfather G30 Connect");
+        cJSON_AddStringToObject(root, "model", "Grainfather G30");
         cJSON_AddNumberToObject(root, "rssi", rssi);
 
         cJSON *st = cJSON_AddObjectToObject(root, "state");
@@ -1432,6 +1679,11 @@ static esp_err_t api_g30_status_get_handler(httpd_req_t *req) {
         cJSON_AddBoolToObject(st, "pump_active", state.pump_active);
         cJSON_AddBoolToObject(st, "auto_mode", state.auto_mode);
         cJSON_AddBoolToObject(st, "ramp_active", state.ramp_active);
+        cJSON_AddBoolToObject(st, "delayed_heat", state.delayed_heat);
+        cJSON_AddBoolToObject(st, "interrupted", state.interrupted);
+        cJSON_AddBoolToObject(st, "manual_power", state.manual_power);
+        cJSON_AddBoolToObject(st, "sparge_alert", state.sparge_alert);
+        cJSON_AddNumberToObject(st, "error_code", state.error_code);
 
         cJSON *tm = cJSON_AddObjectToObject(st, "timer");
         cJSON_AddBoolToObject(tm, "active", state.timer.active);
@@ -1463,19 +1715,15 @@ static esp_err_t api_g30_status_get_handler(httpd_req_t *req) {
 
 // POST /api/g30/control - Manual pump, heat, target temp controls
 static esp_err_t api_g30_control_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
     char buf[256];
-    int remaining = req->content_len;
-    if (remaining <= 0 || remaining >= (int)sizeof(buf)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 8)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request body");
         return ESP_FAIL;
     }
-
-    int ret = httpd_req_recv(req, buf, remaining);
-    if (ret <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to read body");
-        return ESP_FAIL;
-    }
-    buf[ret] = '\0';
 
     cJSON *root = cJSON_Parse(buf);
     if (root == NULL) {
@@ -1483,7 +1731,7 @@ static esp_err_t api_g30_control_post_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    unified_command_t cmd;
+    g30_command_t cmd;
     bool valid = parse_json_control_command(root, &cmd);
     cJSON_Delete(root);
 
@@ -1524,11 +1772,366 @@ static void delayed_restart_task(void *pvParameters) {
 }
 
 static esp_err_t api_system_restart_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, false)) {
+        return ESP_OK;
+    }
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"status\":\"ok\",\"message\":\"Rebooting gateway...\"}", HTTPD_RESP_USE_STRLEN);
 
     xTaskCreate(delayed_restart_task, "restart_task", 2048, NULL, 5, NULL);
     return ESP_OK;
+}
+
+// =============================================================================
+// Firmware OTA Handlers (/api/ota/*)
+// =============================================================================
+
+static cJSON *ota_status_to_json(const ota_status_t *st, const char *status_str) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return NULL;
+    }
+    if (status_str) {
+        cJSON_AddStringToObject(root, "status", status_str);
+    }
+    cJSON_AddStringToObject(root, "current_version", st->current_version);
+    cJSON_AddStringToObject(root, "running_partition", st->running_partition);
+    cJSON_AddStringToObject(root, "target_partition", st->target_partition);
+    cJSON_AddStringToObject(root, "state", ota_state_to_str(st->state));
+    cJSON_AddNumberToObject(root, "progress_pct", st->progress_pct);
+    cJSON_AddNumberToObject(root, "bytes_written", (double)st->bytes_written);
+    cJSON_AddNumberToObject(root, "total_bytes", (double)st->total_bytes);
+    cJSON_AddStringToObject(root, "message", st->message);
+    cJSON_AddStringToObject(root, "last_error", st->last_error);
+    cJSON_AddNumberToObject(root, "last_check_time_s", (double)st->last_check_time_s);
+    cJSON_AddBoolToObject(root, "gateway_reachable", st->gateway_reachable);
+    cJSON_AddNumberToObject(root, "check_seq", (double)st->check_seq);
+    cJSON_AddBoolToObject(root, "signature_required", st->signature_required);
+    cJSON_AddBoolToObject(root, "reboot_deferred", st->reboot_deferred);
+
+    bool ota_unlocked = false;
+    uint32_t ota_unlock_rem = 0;
+    auth_manager_get_ota_unlock_status(&ota_unlocked, &ota_unlock_rem);
+    cJSON_AddBoolToObject(root, "ota_unlocked", ota_unlocked);
+    cJSON_AddNumberToObject(root, "ota_unlock_remaining_sec", ota_unlock_rem);
+
+    g30_state_t g30;
+    bool g30_conn = false;
+    memset(&g30, 0, sizeof(g30));
+    g30_controller_get_state(&g30, &g30_conn, NULL, NULL);
+    bool boiler_active = (g30_conn && (g30.heat_active || g30.auto_mode));
+    cJSON_AddBoolToObject(root, "boiler_active", boiler_active);
+    cJSON_AddBoolToObject(root, "boiler_heat_active", g30_conn && g30.heat_active);
+    cJSON_AddBoolToObject(root, "boiler_auto_mode", g30_conn && g30.auto_mode);
+    cJSON_AddNumberToObject(root, "boiler_temp_c", g30_conn ? (double)g30.current_temp_c : 0.0);
+
+    cJSON *rel = cJSON_AddObjectToObject(root, "latest_release");
+    cJSON_AddBoolToObject(rel, "available", st->latest_release.available);
+    cJSON_AddBoolToObject(rel, "update_available", st->latest_release.update_available);
+    cJSON_AddBoolToObject(rel, "prerelease", st->latest_release.prerelease);
+    cJSON_AddStringToObject(rel, "tag_name", st->latest_release.tag_name);
+    cJSON_AddStringToObject(rel, "version", st->latest_release.version);
+    cJSON_AddStringToObject(rel, "release_name", st->latest_release.release_name);
+    cJSON_AddStringToObject(rel, "published_at", st->latest_release.published_at);
+    cJSON_AddStringToObject(rel, "html_url", st->latest_release.html_url);
+    cJSON_AddStringToObject(rel, "asset_name", st->latest_release.asset_name);
+    cJSON_AddStringToObject(rel, "download_url", st->latest_release.download_url);
+    cJSON_AddBoolToObject(rel, "has_signature", st->latest_release.sig_download_url[0] != '\0');
+    cJSON_AddNumberToObject(rel, "asset_size", (double)st->latest_release.asset_size);
+    cJSON_AddStringToObject(rel, "notes", st->latest_release.notes);
+    return root;
+}
+
+static esp_err_t send_json_response(httpd_req_t *req, const char *http_status, cJSON *root) {
+    char *json_str = root ? cJSON_PrintUnformatted(root) : NULL;
+    if (root) {
+        cJSON_Delete(root);
+    }
+    if (!json_str) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Out of memory\"}", HTTPD_RESP_USE_STRLEN);
+    }
+    if (http_status) {
+        httpd_resp_set_status(req, http_status);
+    }
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t ret = httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+    free(json_str);
+    return ret;
+}
+
+static esp_err_t send_ota_status_response(httpd_req_t *req, const char *http_status,
+                                          const char *status_str, const char *err_msg,
+                                          const char *extra_key, const char *extra_val) {
+    ota_status_t *st = (ota_status_t *)calloc(1, sizeof(ota_status_t));
+    if (!st) {
+        return send_json_response(req, "500 Internal Server Error", NULL);
+    }
+    ota_manager_get_status(st);
+    cJSON *resp = ota_status_to_json(st, status_str);
+    if (resp) {
+        if (err_msg) {
+            cJSON_AddStringToObject(resp, "error", err_msg);
+        } else if (status_str && strcmp(status_str, "error") == 0 && st->last_error[0]) {
+            cJSON_AddStringToObject(resp, "error", st->last_error);
+        }
+        if (extra_key && extra_val) {
+            cJSON_AddStringToObject(resp, extra_key, extra_val);
+        }
+    }
+    free(st);
+    return send_json_response(req, http_status, resp);
+}
+
+// GET /api/ota/status
+static esp_err_t api_ota_status_get_handler(httpd_req_t *req) {
+    return send_ota_status_response(req, "200 OK", "ok", NULL, NULL, NULL);
+}
+
+// POST /api/ota/check - Query hardcoded official GitHub Releases API asynchronously
+static esp_err_t api_ota_check_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, false)) {
+        return ESP_OK;
+    }
+
+    // Drain any small optional body safely; never accept untrusted releases_url (SSRF protection)
+    if (req->content_len > 0 && req->content_len < 256) {
+        char discard[256];
+        recv_req_body_all(req, discard, sizeof(discard));
+    }
+
+    esp_err_t err = ota_manager_start_release_check(NULL);
+
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_ota_status_response(req, "409 Conflict", "error",
+                                        "An OTA check or update is already in progress", NULL, NULL);
+    }
+    if (err == ESP_ERR_TIMEOUT) {
+        return send_ota_status_response(req, "429 Too Many Requests", "error",
+                                        "Please wait a few seconds before checking for releases again", NULL, NULL);
+    }
+    if (err != ESP_OK) {
+        return send_ota_status_response(req, "500 Internal Server Error", "error",
+                                        esp_err_to_name(err), NULL, NULL);
+    }
+
+    return send_ota_status_response(req, "202 Accepted", "ok", NULL, NULL, NULL);
+}
+
+// POST /api/ota/update - Start remote HTTPS OTA update from gateway-verified cached release
+static esp_err_t api_ota_update_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
+    if (!verify_ota_authorization(req)) {
+        return ESP_OK;
+    }
+
+    bool force_reboot = false;
+    bool allow_downgrade = false;
+
+    if (req->content_len > 0) {
+        if (req->content_len > 512) {
+            httpd_resp_set_hdr(req, "Connection", "close");
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Request body too large\"}", HTTPD_RESP_USE_STRLEN);
+            return ESP_FAIL;
+        }
+        char body[513] = {0};
+        if (recv_req_body_all(req, body, sizeof(body)) <= 0 || !safe_json_nesting_ok(body, 6)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Invalid JSON payload\"}", HTTPD_RESP_USE_STRLEN);
+            return ESP_FAIL;
+        }
+        cJSON *json = cJSON_Parse(body);
+        if (json) {
+            cJSON *fr = cJSON_GetObjectItem(json, "force_reboot");
+            if (fr && cJSON_IsBool(fr)) {
+                force_reboot = cJSON_IsTrue(fr);
+            }
+            cJSON *ad = cJSON_GetObjectItem(json, "allow_downgrade");
+            if (ad && cJSON_IsBool(ad)) {
+                allow_downgrade = cJSON_IsTrue(ad);
+            }
+            cJSON_Delete(json);
+        }
+    }
+
+    // Never trust client-supplied download_url; exclusively use cached gateway-verified release URL
+    esp_err_t err = ota_manager_start_remote_update_ex(NULL, force_reboot, allow_downgrade);
+
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_ota_status_response(req, "409 Conflict", "error",
+                                        "An OTA update is already in progress", NULL, NULL);
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_ota_status_response(req, "400 Bad Request", "error",
+                                        "No verified GitHub release available; run release check first", NULL, NULL);
+    }
+    if (err != ESP_OK) {
+        return send_ota_status_response(req, "400 Bad Request", "error",
+                                        NULL, NULL, NULL);
+    }
+
+    return send_ota_status_response(req, "200 OK", "ok", NULL, NULL, NULL);
+}
+
+// POST /api/ota/upload - Stream manual firmware binary (-firmware.bin or -factory.bin)
+static esp_err_t api_ota_upload_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, false)) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        return (req->content_len > 0) ? ESP_FAIL : ESP_OK;
+    }
+    if (!verify_ota_authorization(req)) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        return (req->content_len > 0) ? ESP_FAIL : ESP_OK;
+    }
+
+    if (req->content_len < (int)OTA_MIN_IMAGE_HEADER_SIZE ||
+        req->content_len > (int)(OTA_FACTORY_APP_OFFSET + OTA_MAX_IMAGE_SIZE + 65536U)) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        cJSON *resp = cJSON_CreateObject();
+        cJSON_AddStringToObject(resp, "status", "error");
+        cJSON_AddStringToObject(resp, "error", "Invalid firmware upload size");
+        send_json_response(req, "400 Bad Request", resp);
+        return (req->content_len > 0) ? ESP_FAIL : ESP_OK;
+    }
+
+    bool schedule_reboot = true;
+    bool force_reboot = false;
+    bool allow_downgrade = false;
+    char query[96] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char val[8] = {0};
+        if (httpd_query_key_value(query, "reboot", val, sizeof(val)) == ESP_OK && strcmp(val, "0") == 0) {
+            schedule_reboot = false;
+        }
+        if (httpd_query_key_value(query, "force_reboot", val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0) {
+            force_reboot = true;
+        }
+        if (httpd_query_key_value(query, "allow_downgrade", val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0) {
+            allow_downgrade = true;
+        }
+    }
+
+    // Defer auto-reboot if 2000W G30 boiler is actively heating/mashing unless explicitly forced
+    if (schedule_reboot && !force_reboot) {
+        g30_state_t g30;
+        bool g30_conn = false;
+        memset(&g30, 0, sizeof(g30));
+        if (g30_controller_get_state(&g30, &g30_conn, NULL, NULL) == ESP_OK &&
+            g30_conn && (g30.heat_active || g30.auto_mode)) {
+            schedule_reboot = false;
+        }
+    }
+
+    // Parse optional ECDSA-P256 DER hex signature header
+    ota_manager_set_upload_signature(NULL, 0);
+    ota_manager_set_allow_downgrade(allow_downgrade);
+    char sig_hex[(OTA_MAX_SIG_BYTES * 2U) + 2U] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Firmware-Signature", sig_hex, sizeof(sig_hex)) == ESP_OK &&
+        sig_hex[0] != '\0') {
+        uint8_t sig_der[OTA_MAX_SIG_BYTES];
+        size_t sig_len = decode_hex_bytes(sig_hex, sig_der, sizeof(sig_der));
+        if (sig_len == 0) {
+            httpd_resp_set_hdr(req, "Connection", "close");
+            cJSON *resp = cJSON_CreateObject();
+            cJSON_AddStringToObject(resp, "status", "error");
+            cJSON_AddStringToObject(resp, "error", "Invalid X-Firmware-Signature hex format");
+            send_json_response(req, "400 Bad Request", resp);
+            return ESP_FAIL;
+        }
+        ota_manager_set_upload_signature(sig_der, sig_len);
+    }
+
+    const size_t BUF_SZ = 4096U;
+    uint8_t *buf = (uint8_t *)malloc(BUF_SZ);
+    if (!buf) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Out of heap allocating upload buffer\"}", HTTPD_RESP_USE_STRLEN);
+        return ESP_FAIL;
+    }
+
+    size_t remaining = (size_t)req->content_len;
+    size_t total_len = remaining;
+    bool started = false;
+    ota_image_info_t img_info;
+    memset(&img_info, 0, sizeof(img_info));
+    int timeouts = 0;
+
+    while (remaining > 0) {
+        size_t want = (remaining > BUF_SZ) ? BUF_SZ : remaining;
+        size_t chunk_len = 0;
+
+        do {
+            int r = httpd_req_recv(req, (char *)(buf + chunk_len), want - chunk_len);
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+                timeouts++;
+                if (timeouts > 8) {
+                    free(buf);
+                    ota_manager_abort_upload("Upload timed out waiting for data");
+                    httpd_resp_set_hdr(req, "Connection", "close");
+                    httpd_resp_set_status(req, "408 Request Timeout");
+                    httpd_resp_set_type(req, "application/json");
+                    httpd_resp_send(req, "{\"status\":\"error\",\"error\":\"Upload timed out\"}", HTTPD_RESP_USE_STRLEN);
+                    return ESP_FAIL;
+                }
+                continue;
+            }
+            if (r <= 0) {
+                free(buf);
+                ota_manager_abort_upload("Client disconnected before upload completed");
+                return ESP_FAIL;
+            }
+            timeouts = 0;
+            chunk_len += (size_t)r;
+            remaining -= (size_t)r;
+        } while (!started && chunk_len < 512U && remaining > 0 && chunk_len < want);
+
+        esp_err_t err;
+        if (!started) {
+            err = ota_manager_begin_upload(total_len, buf, chunk_len, &img_info);
+            started = true;
+        } else {
+            err = ota_manager_write_upload_chunk(buf, chunk_len);
+        }
+
+        if (err != ESP_OK) {
+            free(buf);
+            if (remaining > 0) {
+                httpd_resp_set_hdr(req, "Connection", "close");
+            }
+            send_ota_status_response(req, "400 Bad Request", "error", NULL,
+                                     "detected_format", ota_file_format_to_str(img_info.format));
+            return (remaining > 0) ? ESP_FAIL : ESP_OK;
+        }
+    }
+
+    free(buf);
+
+    esp_err_t ferr = ota_manager_finish_upload(schedule_reboot);
+    if (ferr != ESP_OK) {
+        return send_ota_status_response(req, "400 Bad Request", "error", NULL, NULL, NULL);
+    }
+
+    ota_status_t *st = (ota_status_t *)calloc(1, sizeof(ota_status_t));
+    if (!st) {
+        return send_json_response(req, "500 Internal Server Error", NULL);
+    }
+    ota_manager_get_status(st);
+    cJSON *resp = ota_status_to_json(st, "ok");
+    free(st);
+    if (resp) {
+        cJSON_AddStringToObject(resp, "uploaded_version", img_info.version);
+        cJSON_AddStringToObject(resp, "detected_format", ota_file_format_to_str(img_info.format));
+        cJSON_AddBoolToObject(resp, "rebooting", schedule_reboot);
+    }
+    return send_json_response(req, "200 OK", resp);
 }
 
 // -----------------------------------------------------------------------------
@@ -1543,7 +2146,7 @@ esp_err_t web_server_start(void) {
     config.server_port = WEB_SERVER_PORT;
     config.core_id = NETWORKING_TASK_CORE;
     config.stack_size = WEB_SERVER_STACK_SIZE;
-    config.max_uri_handlers = 36;
+    config.max_uri_handlers = 44;
     config.lru_purge_enable = true;
 
     ESP_LOGI(TAG, "Starting HTTP & WebSocket server on port %d...", config.server_port);
@@ -1610,6 +2213,19 @@ esp_err_t web_server_start(void) {
     httpd_uri_t uri_sys_restart = {.uri = "/api/system/restart", .method = HTTP_POST, .handler = api_system_restart_post_handler};
     httpd_register_uri_handler(s_server, &uri_sys_restart);
 
+    // Firmware OTA Endpoints
+    httpd_uri_t uri_ota_status = {.uri = "/api/ota/status", .method = HTTP_GET, .handler = api_ota_status_get_handler};
+    httpd_register_uri_handler(s_server, &uri_ota_status);
+
+    httpd_uri_t uri_ota_check = {.uri = "/api/ota/check", .method = HTTP_POST, .handler = api_ota_check_post_handler};
+    httpd_register_uri_handler(s_server, &uri_ota_check);
+
+    httpd_uri_t uri_ota_update = {.uri = "/api/ota/update", .method = HTTP_POST, .handler = api_ota_update_post_handler};
+    httpd_register_uri_handler(s_server, &uri_ota_update);
+
+    httpd_uri_t uri_ota_upload = {.uri = "/api/ota/upload", .method = HTTP_POST, .handler = api_ota_upload_post_handler};
+    httpd_register_uri_handler(s_server, &uri_ota_upload);
+
     // Pairing Endpoints
     httpd_uri_t uri_pair_status = {.uri = "/api/pair/status", .method = HTTP_GET, .handler = api_pair_status_get_handler};
     httpd_register_uri_handler(s_server, &uri_pair_status);
@@ -1632,6 +2248,22 @@ esp_err_t web_server_start(void) {
 
     httpd_uri_t uri_eq_control = {.uri = "/api/equipment/control", .method = HTTP_POST, .handler = api_equipment_control_post_handler};
     httpd_register_uri_handler(s_server, &uri_eq_control);
+
+    // CORS Preflight (OPTIONS) Handlers for External Browser Clients
+    httpd_uri_t uri_opt_claim = {.uri = "/api/pair/claim", .method = HTTP_OPTIONS, .handler = api_cors_options_handler};
+    httpd_register_uri_handler(s_server, &uri_opt_claim);
+
+    httpd_uri_t uri_opt_pair_status = {.uri = "/api/pair/status", .method = HTTP_OPTIONS, .handler = api_cors_options_handler};
+    httpd_register_uri_handler(s_server, &uri_opt_pair_status);
+
+    httpd_uri_t uri_opt_eq_list = {.uri = "/api/equipment", .method = HTTP_OPTIONS, .handler = api_cors_options_handler};
+    httpd_register_uri_handler(s_server, &uri_opt_eq_list);
+
+    httpd_uri_t uri_opt_eq_recipe = {.uri = "/api/equipment/recipe", .method = HTTP_OPTIONS, .handler = api_cors_options_handler};
+    httpd_register_uri_handler(s_server, &uri_opt_eq_recipe);
+
+    httpd_uri_t uri_opt_eq_control = {.uri = "/api/equipment/control", .method = HTTP_OPTIONS, .handler = api_cors_options_handler};
+    httpd_register_uri_handler(s_server, &uri_opt_eq_control);
 
     // Full-Duplex Two-Way WebSocket Endpoint (/ws)
     httpd_uri_t uri_ws = {
