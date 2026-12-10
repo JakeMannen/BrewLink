@@ -931,8 +931,6 @@ let otaVerifiedBlob = null;
 let otaVerifiedSigHex = '';
 let otaLatestRelease = null;
 let otaGatewayHasInternet = false;
-let otaUnlocked = false;
-let otaUnlockRemSec = 0;
 let otaBoilerActive = false;
 let otaBoilerTempC = 0;
 let otaRunningPart = '';
@@ -1180,7 +1178,7 @@ async function handleOtaFileSelect(file) {
     document.getElementById('ota-file-size').textContent = Math.round(res.payload.length / 1024) + ' KB (' + res.payload.length + ' bytes)';
     setIntegrityText('--success', 'Valid BrewLink ESP32 image (Header + XOR + SHA-256' + (otaVerifiedSigHex ? ' + .sig' : '') + ')');
     document.getElementById('btn-ota-upload').disabled = false;
-    showAlert('alert-ota', 'success', 'Firmware verified (v' + res.version + '). ' + (otaUnlocked ? 'Ready to flash!' : 'Hold BOOT button (3s) on ESP32 to unlock flashing.'));
+    showAlert('alert-ota', 'success', 'Firmware verified (v' + res.version + '). Ready to flash!');
   } catch (e) {
     document.getElementById('ota-file-format').textContent = 'ERROR';
     document.getElementById('ota-file-format').className = 'tag tag-danger';
@@ -1228,7 +1226,6 @@ function showGlobalOtaBanner(mode, title, msg, pct) {
 function syncOtaModalSecurityState() {
   const modal = document.getElementById('ota-confirm-modal');
   if (!modal || !modal.classList.contains('open')) return;
-  const lockBox = document.getElementById('ota-modal-lock-box');
   const boilBox = document.getElementById('ota-modal-boiler-warn');
   const btnConfirm = document.getElementById('btn-ota-modal-confirm');
   const foot = document.getElementById('ota-modal-foot');
@@ -1242,37 +1239,35 @@ function syncOtaModalSecurityState() {
     btnConfirm.textContent = 'Update in Background & Reboot';
     foot.textContent = 'The ESP32 will download, verify, and flash the firmware in the background, then reboot automatically once verified. You can keep using other tabs or close this page.';
   }
-  if (otaUnlocked) {
-    lockBox.className = 'modal-ok';
-    lockBox.textContent = 'Physical presence verified — OTA flashing unlocked (' + otaUnlockRemSec + 's remaining).';
-    lockBox.style.display = 'block';
-    btnConfirm.disabled = false;
-  } else {
-    lockBox.className = 'modal-warn';
-    lockBox.textContent = 'Physical Presence Required: Press and hold the BOOT button on your ESP32 for 3 seconds to unlock firmware updates (120s window). This dialog updates automatically.';
-    lockBox.style.display = 'block';
-    btnConfirm.disabled = true;
-  }
+  btnConfirm.disabled = false;
 }
 
 function applyOtaStatusUI(d) {
   if (!d) return;
   if (typeof d.gateway_reachable === 'boolean') otaGatewayHasInternet = d.gateway_reachable;
-  otaUnlocked = !!d.ota_unlocked;
-  otaUnlockRemSec = d.ota_unlock_remaining_sec || 0;
   otaBoilerActive = !!d.boiler_active;
   otaBoilerTempC = typeof d.boiler_temp_c === 'number' ? d.boiler_temp_c : 0;
   if (d.running_partition) otaRunningPart = d.running_partition;
 
-  const lb = document.getElementById('ota-lock-badge');
-  const ovLock = document.getElementById('ov-ota-lock');
-  if (lb) {
-    lb.textContent = otaUnlocked ? ('Unlocked (' + otaUnlockRemSec + 's)') : 'Locked';
-    lb.className = 'tag ' + (otaUnlocked ? 'tag-green' : 'tag-muted');
-  }
-  if (ovLock) {
-    ovLock.textContent = otaUnlocked ? ('Unlocked (' + otaUnlockRemSec + 's)') : 'Locked';
-    ovLock.style.color = otaUnlocked ? 'var(--success)' : 'var(--text)';
+  const ovState = document.getElementById('ov-ota-state');
+  if (ovState) {
+    const st = d.state || 'idle';
+    if (st === 'downloading' || st === 'uploading' || st === 'verifying') {
+      ovState.textContent = 'Updating (' + (d.progress_pct || 0) + '%)';
+      ovState.style.color = 'var(--accent-bright)';
+    } else if (st === 'rebooting') {
+      ovState.textContent = 'Rebooting';
+      ovState.style.color = 'var(--accent-bright)';
+    } else if (st === 'error') {
+      ovState.textContent = 'Error';
+      ovState.style.color = 'var(--danger)';
+    } else if (d.reboot_deferred) {
+      ovState.textContent = 'Staged';
+      ovState.style.color = 'var(--success)';
+    } else {
+      ovState.textContent = 'Ready';
+      ovState.style.color = 'var(--success)';
+    }
   }
   const stg = document.getElementById('ota-staged-banner');
   if (stg) {
@@ -1400,7 +1395,6 @@ function promptRemoteReleaseConfirm() {
 }
 
 function confirmAndInstallRemoteRelease() {
-  if (!otaUnlocked) { showAlert('alert-ota', 'danger', 'Hold the physical BOOT button on the ESP32 for 3 seconds to unlock OTA first.'); return; }
   closeOtaConfirmModal();
   installRemoteRelease();
 }
@@ -1530,7 +1524,6 @@ async function installRemoteRelease() {
 
 function uploadVerifiedFirmware() {
   if (!otaVerifiedBlob) return;
-  if (!otaUnlocked) { showAlert('alert-ota', 'danger', 'OTA flashing is locked. Press and hold the physical BOOT button on the ESP32 for 3 seconds to unlock (120s window).'); return; }
   const btn = document.getElementById('btn-ota-upload'); btn.disabled = true;
   const pWrap = document.getElementById('ota-progress-wrap'); pWrap.style.display = 'block';
   document.getElementById('ota-progress-bar').style.width = '0%';
@@ -1603,7 +1596,7 @@ function pollTick() {
   if ((gActiveTab === 'tab-pairing' || gPairWindowOpen) && now - POLL_TASKS.pair.last >= 2000) runPoller('pair');
   else if (gActiveTab === 'tab-overview' && now - POLL_TASKS.pair.last >= 6000) runPoller('pair');
   if ((gActiveTab === 'tab-ble' || gActiveTab === 'tab-overview') && now - POLL_TASKS.ble.last >= 4000) runPoller('ble');
-  if ((gActiveTab === 'tab-firmware' || otaActiveBackground || otaUnlocked) && now - POLL_TASKS.ota.last >= 2500) runPoller('ota');
+  if ((gActiveTab === 'tab-firmware' || otaActiveBackground) && now - POLL_TASKS.ota.last >= 2500) runPoller('ota');
   else if (gActiveTab === 'tab-overview' && now - POLL_TASKS.ota.last >= 8000) runPoller('ota');
 }
 

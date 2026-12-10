@@ -137,7 +137,7 @@
       </div>
       <div class="kv-grid">
         <div class="kv-box"><div class="kv-label">Paired Client</div><div class="kv-value" id="ov-pair-client">None</div></div>
-        <div class="kv-box"><div class="kv-label">OTA Lock</div><div class="kv-value" id="ov-ota-lock">Locked</div></div>
+        <div class="kv-box"><div class="kv-label">OTA Status</div><div class="kv-value" id="ov-ota-state">Ready</div></div>
       </div>
       <div class="ov-item" style="margin-top:10px;">
         <span style="color:var(--muted);">Pairing Window</span>
@@ -502,7 +502,6 @@
     <h2>
       <span><span class="num">01</span>Current Firmware Status</span>
       <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <span class="tag tag-muted" id="ota-lock-badge">Locked</span>
         <span class="tag tag-green" id="ota-state-badge">IDLE</span>
       </span>
     </h2>
@@ -525,7 +524,6 @@
       <div class="step-line"></div>
       <div class="step-node" data-step="reboot"><div class="step-dot">4</div><div class="step-lbl">Reboot</div></div>
     </div>
-    <div id="ota-lock-hint" style="font-size:0.82rem;color:var(--muted);margin-top:10px;">Security: Hold the physical <strong>BOOT</strong> button on your ESP32 for 3 seconds to unlock firmware flashing (120s window).</div>
     <div id="ota-staged-banner" class="modal-ok" style="display:none;margin-top:12px;margin-bottom:0;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <span id="ota-staged-msg">Verified firmware staged on inactive slot.</span>
@@ -599,7 +597,6 @@
     <pre id="ota-modal-notes" class="mono" style="margin-bottom:12px;font-size:0.76rem;color:var(--text);white-space:pre-wrap;max-height:140px;overflow:auto;background:#0d1015;padding:8px;border-radius:6px;border:1px solid var(--border);display:none;"></pre>
     <div id="ota-modal-ble-warn" class="modal-warn" style="display:none;"></div>
     <div id="ota-modal-boiler-warn" class="modal-danger" style="display:none;"></div>
-    <div id="ota-modal-lock-box" class="modal-warn" style="display:none;"></div>
     <p style="font-size:0.78rem;color:var(--muted);margin-bottom:14px;" id="ota-modal-foot">The ESP32 will download, verify, and flash the firmware in the background, then reboot automatically once verified. You can keep using other tabs or close this page.</p>
     <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
       <button class="btn btn-secondary" onclick="closeOtaConfirmModal()">Not Now</button>
