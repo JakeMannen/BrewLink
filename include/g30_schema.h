@@ -114,7 +114,9 @@ typedef enum {
     G30_CMD_ACTION_DELAYED_HEAT         = 16,
     G30_CMD_ACTION_DISCONNECT_MANUAL    = 17,
     G30_CMD_ACTION_DISCONNECT_AUTO      = 18,
-    G30_CMD_ACTION_TOGGLE_TIMER         = 19  // raw G30 pause/resume toggle (G)
+    G30_CMD_ACTION_TOGGLE_TIMER         = 19, // raw G30 pause/resume toggle (G)
+    G30_CMD_ACTION_SET_BOIL_TEMP        = 20, // set calibrated local boil point (E{Temp})
+    G30_CMD_ACTION_QUERY_BOIL_TEMP      = 21  // query current local boil point (M -> C{Temp})
 } g30_command_action_t;
 
 typedef struct {
@@ -131,6 +133,7 @@ typedef struct {
             uint8_t power_pct;
         } heat;
         float            target_temp_c;
+        float            boil_temp_c;
         uint16_t         timer_duration_min;
         struct {
             uint16_t minutes;
@@ -160,4 +163,3 @@ typedef struct {
 #endif
 
 #endif // BREWLINK_G30_SCHEMA_H
-

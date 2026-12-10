@@ -255,6 +255,24 @@ esp_err_t g30_encode_command(const g30_command_t *cmd, char out_buf[G30_COMMAND_
             snprintf(raw_cmd, sizeof(raw_cmd), "Q2");
             break;
 
+        case G30_CMD_ACTION_SET_BOIL_TEMP: {
+            // Format: "E{Temp}" (no trailing comma; integer if whole number, 1 decimal otherwise)
+            if (cmd->params.boil_temp_c < 80.0f || cmd->params.boil_temp_c > 105.0f) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            int tenths = (int)(cmd->params.boil_temp_c * 10.0f + 0.5f);
+            if (tenths % 10 == 0) {
+                snprintf(raw_cmd, sizeof(raw_cmd), "E%d", tenths / 10);
+            } else {
+                snprintf(raw_cmd, sizeof(raw_cmd), "E%.1f", (float)tenths / 10.0f);
+            }
+            break;
+        }
+
+        case G30_CMD_ACTION_QUERY_BOIL_TEMP:
+            snprintf(raw_cmd, sizeof(raw_cmd), "M");
+            break;
+
         default:
             return ESP_ERR_NOT_SUPPORTED;
     }

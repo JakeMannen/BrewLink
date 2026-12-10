@@ -58,7 +58,8 @@ All outbound commands are encoded into fixed 19-character ASCII buffers.
 | **Dismiss Boil Alert** | `A` | `"A                  "` | Dismisses boil addition / hop warning. |
 | **Dismiss Sparge Alert**| `V` | `"V                  "` | Dismisses sparge water alert. |
 | **Delayed Heating** | `Bx,y,` | `"B30,0,             "` | Sets delayed heating timer (`x` minutes, `y` seconds). |
-| **Query Boil Temp** | `M` | `"M                  "` | Requests current boil temperature setpoint. |
+| **Set Local Boil Temp** | `E{Temp}` | `"E99                "` | Sets calibrated local boil point in °C (no trailing comma; determines when G30 triggers boil). |
+| **Query Boil Temp** | `M` | `"M                  "` | Requests current local boil temperature (`C{BoilTemp}` notification). |
 | **Query Firmware** | `X` | `"X                  "` | Requests controller firmware version string. |
 | **Cancel / Quit Session**| `Q1` | `"Q1                 "` | Cancels active brew session and returns to idle. |
 | **Disconnect Manual** | `Q0` | `"Q0                 "` | Disconnects manual mode without cancelling session. |
@@ -293,6 +294,8 @@ Available `action` verbs:
 * `"set_pump"`: `{"state": true|false}`
 * `"set_heat"`: `{"state": true|false}`
 * `"set_target_temp"`: `{"temp_c": 67.5}`
+* `"set_boil_temp"`: `{"temp_c": 99.0}` *(allowed even in `auto_mode`; automatically follows up with `M` readback)*
+* `"query_boil_temp"`: `{}`
 * `"set_timer"`: `{"duration_min": 60}`
 * `"pause_timer"`: `{}`
 * `"resume_timer"`: `{}`

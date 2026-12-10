@@ -352,6 +352,35 @@ static int ble_on_cccd_write(uint16_t conn_handle, const struct ble_gatt_error *
                              struct ble_gatt_attr *attr, void *arg) {
     if (error->status == 0) {
         ESP_LOGI(TAG, "CCCD subscription confirmed for conn %d", conn_handle);
+
+        // Immediately query G30 local boil temperature ("M") so telemetry reflects actual hardware calibration
+        bool is_boiler = false;
+        uint8_t peer_mac[6] = {0};
+        if (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            int peer_idx = find_peer_by_handle(conn_handle);
+            if (peer_idx >= 0 &&
+                s_peers[peer_idx].equipment_type == EQUIPMENT_TYPE_BOILER &&
+                s_peers[peer_idx].write_val_handle != 0) {
+                is_boiler = true;
+                memcpy(peer_mac, s_peers[peer_idx].addr, 6);
+            }
+            xSemaphoreGive(s_ble_mutex);
+        }
+
+        if (is_boiler && s_ble_cmd_queue != NULL) {
+            ble_outbound_cmd_packet_t pkt;
+            memset(&pkt, 0, sizeof(pkt));
+            pkt.conn_handle = conn_handle;
+            memcpy(pkt.mac, peer_mac, 6);
+            pkt.len = G30_COMMAND_LEN;
+            pkt.delay_after_ms = G30_WRITE_PACING_MS;
+            strncpy(pkt.action, "query_boil_temp", sizeof(pkt.action) - 1);
+            if (g30_format_padded_cmd("M", pkt.cmd_bytes) == ESP_OK) {
+                if (xQueueSendToBack(s_ble_cmd_queue, &pkt, 0) != pdTRUE) {
+                    ESP_LOGW(TAG, "Failed to enqueue initial boil temp query for conn %d", conn_handle);
+                }
+            }
+        }
     } else {
         ESP_LOGE(TAG, "CCCD subscription failed for conn %d: status=%d", conn_handle, error->status);
     }

@@ -147,6 +147,8 @@ static const char *action_enum_to_str(g30_command_action_t action) {
         case G30_CMD_ACTION_DELAYED_HEAT:         return "delayed_heat";
         case G30_CMD_ACTION_DISCONNECT_MANUAL:    return "disconnect_manual";
         case G30_CMD_ACTION_DISCONNECT_AUTO:      return "disconnect_auto";
+        case G30_CMD_ACTION_SET_BOIL_TEMP:        return "set_boil_temp";
+        case G30_CMD_ACTION_QUERY_BOIL_TEMP:      return "query_boil_temp";
         default:                              return "cmd";
     }
 }
@@ -193,6 +195,8 @@ static esp_err_t g30_drv_dispatch_command(equipment_slot_t *slot,
                                           const g30_command_t *cmd,
                                           eq_enqueue_ble_pkt_fn_t enqueue_fn) {
     // Master Controller Rule: when a recipe is ongoing (auto_mode == true), G30 hardware is master.
+    // Note: G30_CMD_ACTION_SET_BOIL_TEMP and G30_CMD_ACTION_QUERY_BOIL_TEMP remain intentionally
+    // allowed during auto_mode so users can calibrate the local boiling point (e.g. 99C) mid-brew.
     if (slot->state.boiler.auto_mode &&
         (cmd->action == G30_CMD_ACTION_SET_TIMER ||
          cmd->action == G30_CMD_ACTION_CANCEL_TIMER ||
@@ -223,13 +227,25 @@ static esp_err_t g30_drv_dispatch_command(equipment_slot_t *slot,
     strncpy(pkt.req_id, cmd->req_id[0] ? cmd->req_id : "cmd", sizeof(pkt.req_id) - 1);
     strncpy(pkt.action, action_enum_to_str(cmd->action), sizeof(pkt.action) - 1);
     pkt.seq_idx = 1;
-    pkt.seq_total = 1;
+    pkt.seq_total = (effective_cmd.action == G30_CMD_ACTION_SET_BOIL_TEMP) ? 2 : 1;
 
     esp_err_t err = g30_encode_command(&effective_cmd, pkt.cmd_bytes);
     if (err != ESP_OK) {
         return err;
     }
-    return enqueue_fn(&pkt);
+    err = enqueue_fn(&pkt);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    // After updating local boil temp (E{Temp}), follow up with M to read back confirmed C{BoilTemp}
+    if (effective_cmd.action == G30_CMD_ACTION_SET_BOIL_TEMP) {
+        pkt.seq_idx = 2;
+        if (g30_format_padded_cmd("M", pkt.cmd_bytes) == ESP_OK) {
+            err = enqueue_fn(&pkt);
+        }
+    }
+    return err;
 }
 
 static esp_err_t g30_drv_dispatch_recipe(equipment_slot_t *slot,
@@ -896,7 +912,8 @@ esp_err_t equipment_manager_process_notification(const uint8_t mac[6],
                                     (cur->interaction.required != prv->interaction.required) ||
                                     (cur->interaction.code != prv->interaction.code) ||
                                     (cur->timer.active != prv->timer.active) ||
-                                    (cur->timer.paused != prv->timer.paused);
+                                    (cur->timer.paused != prv->timer.paused) ||
+                                    (fabsf(cur->boil_temp_c - prv->boil_temp_c) >= 0.05f);
 
             float temp_delta = fabsf(cur->current_temp_c - prv->current_temp_c);
             bool throttle_expired = (timestamp_ms - slot->last_telemetry_pub_ms >= TELEMETRY_CADENCE_THROTTLE_MS);

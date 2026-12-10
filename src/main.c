@@ -468,6 +468,17 @@ static void process_inbound_command(const char *topic, const char *payload, int 
         cJSON *temp = params ? cJSON_GetObjectItem(params, "temp_c") : NULL;
         cmd.params.target_temp_c = (temp && cJSON_IsNumber(temp)) ? (float)temp->valuedouble : 0.0f;
         handled = true;
+    } else if (strcmp(action_str, "set_boil_temp") == 0) {
+        cmd.action = G30_CMD_ACTION_SET_BOIL_TEMP;
+        cJSON *temp = params ? cJSON_GetObjectItem(params, "temp_c") : NULL;
+        if (!temp && params) {
+            temp = cJSON_GetObjectItem(params, "boil_temp_c");
+        }
+        cmd.params.boil_temp_c = (temp && cJSON_IsNumber(temp)) ? (float)temp->valuedouble : 0.0f;
+        handled = true;
+    } else if (strcmp(action_str, "query_boil_temp") == 0) {
+        cmd.action = G30_CMD_ACTION_QUERY_BOIL_TEMP;
+        handled = true;
     } else if (strcmp(action_str, "set_timer") == 0) {
         cmd.action = G30_CMD_ACTION_SET_TIMER;
         cJSON *dur = params ? cJSON_GetObjectItem(params, "duration_min") : NULL;
@@ -786,7 +797,8 @@ static void telemetry_relay_task(void *pvParameters) {
                                         (s_g30_state.timer.paused != s_prev_state.timer.paused) ||
                                         (s_g30_state.delayed_heat != s_prev_state.delayed_heat) ||
                                         (s_g30_state.sparge_alert != s_prev_state.sparge_alert) ||
-                                        (s_g30_state.error_code != s_prev_state.error_code);
+                                        (s_g30_state.error_code != s_prev_state.error_code) ||
+                                        (fabsf(s_g30_state.boil_temp_c - s_prev_state.boil_temp_c) >= 0.05f);
 
                 uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
                 float temp_delta = fabsf(s_g30_state.current_temp_c - s_prev_state.current_temp_c);

@@ -985,6 +985,20 @@ static bool parse_json_control_command(cJSON *root, g30_command_t *cmd) {
             cmd->params.target_temp_c = (float)temp->valuedouble;
             return true;
         }
+    } else if (strcmp(action_str, "set_boil_temp") == 0) {
+        cmd->action = G30_CMD_ACTION_SET_BOIL_TEMP;
+        cJSON *temp = cJSON_GetObjectItem(scope, "temp_c");
+        if (temp == NULL) {
+            temp = cJSON_GetObjectItem(scope, "boil_temp_c");
+        }
+        if (temp && cJSON_IsNumber(temp) &&
+            temp->valuedouble >= 80.0 && temp->valuedouble <= 105.0) {
+            cmd->params.boil_temp_c = (float)temp->valuedouble;
+            return true;
+        }
+    } else if (strcmp(action_str, "query_boil_temp") == 0) {
+        cmd->action = G30_CMD_ACTION_QUERY_BOIL_TEMP;
+        return true;
     } else if (strcmp(action_str, "ack_interaction") == 0) {
         cmd->action = G30_CMD_ACTION_ACK_INTERACTION;
         return true;

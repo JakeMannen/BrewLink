@@ -1752,6 +1752,83 @@ void test_auth_ota_unlock_window_lifecycle(void) {
     TEST_ASSERT_FALSE(auth_manager_is_ota_unlocked());
 }
 
+void test_g30_encode_boil_temp_commands(void) {
+    char out[G30_COMMAND_LEN + 1];
+    g30_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+
+    // Whole-degree boil temp (99.0C -> "E99                ")
+    cmd.action = G30_CMD_ACTION_SET_BOIL_TEMP;
+    cmd.params.boil_temp_c = 99.0f;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, out));
+    TEST_ASSERT_EQUAL_UINT32(G30_COMMAND_LEN, strlen(out));
+    TEST_ASSERT_EQUAL_STRING("E99                ", out);
+
+    // Fractional boil temp (98.5C -> "E98.5              ")
+    cmd.params.boil_temp_c = 98.5f;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, out));
+    TEST_ASSERT_EQUAL_UINT32(G30_COMMAND_LEN, strlen(out));
+    TEST_ASSERT_EQUAL_STRING("E98.5              ", out);
+
+    // Out-of-range boil temps rejected
+    cmd.params.boil_temp_c = 75.0f;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, g30_encode_command(&cmd, out));
+    cmd.params.boil_temp_c = 110.0f;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, g30_encode_command(&cmd, out));
+
+    // Query boil temp ("M                  ")
+    cmd.action = G30_CMD_ACTION_QUERY_BOIL_TEMP;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, g30_encode_command(&cmd, out));
+    TEST_ASSERT_EQUAL_UINT32(G30_COMMAND_LEN, strlen(out));
+    TEST_ASSERT_EQUAL_STRING("M                  ", out);
+}
+
+void test_equipment_manager_boil_temp_dispatch_and_telemetry(void) {
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_init(NULL));
+    equipment_manager_set_enqueue_override(mock_enqueue_ble_pkt);
+    s_captured_pkt_count = 0;
+
+    uint8_t g30_mac[6] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_on_peer_event(
+        g30_mac, true, EQUIPMENT_TYPE_BOILER, "Grainfather G30 Connect", 1, -60));
+
+    // Put G30 into auto_mode (active recipe) via Y notification
+    const char *auto_y = "Y1,0,1,1,0,0,2,0";
+    bool should_pub = false;
+    char json_buf[512] = {0};
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_process_notification(
+        g30_mac, -60, (const uint8_t *)auto_y, strlen(auto_y), 1000,
+        &should_pub, json_buf, sizeof(json_buf)));
+    TEST_ASSERT_TRUE(should_pub);
+
+    // Setting boil temp during auto_mode MUST be allowed and enqueue E99 + follow-up M
+    g30_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    memcpy(cmd.target_mac, g30_mac, 6);
+    cmd.action = G30_CMD_ACTION_SET_BOIL_TEMP;
+    cmd.params.boil_temp_c = 99.0f;
+    strncpy(cmd.req_id, "boil-99", sizeof(cmd.req_id) - 1);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_dispatch_command(&cmd, NULL));
+    TEST_ASSERT_EQUAL_UINT16(2, s_captured_pkt_count);
+    TEST_ASSERT_EQUAL_STRING("E99                ", s_captured_pkts[0].cmd_bytes);
+    TEST_ASSERT_EQUAL_UINT8(1, s_captured_pkts[0].seq_idx);
+    TEST_ASSERT_EQUAL_UINT8(2, s_captured_pkts[0].seq_total);
+    TEST_ASSERT_EQUAL_STRING("M                  ", s_captured_pkts[1].cmd_bytes);
+    TEST_ASSERT_EQUAL_UINT8(2, s_captured_pkts[1].seq_idx);
+    TEST_ASSERT_EQUAL_UINT8(2, s_captured_pkts[1].seq_total);
+
+    // Receiving C99.0 notification immediately triggers telemetry publish even within throttle window
+    const char *boil_c = "C99.0";
+    should_pub = false;
+    memset(json_buf, 0, sizeof(json_buf));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, equipment_manager_process_notification(
+        g30_mac, -60, (const uint8_t *)boil_c, strlen(boil_c), 1100,
+        &should_pub, json_buf, sizeof(json_buf)));
+    TEST_ASSERT_TRUE(should_pub);
+    TEST_ASSERT_NOT_NULL(strstr(json_buf, "\"boil_c\":99.0"));
+}
+
 // =============================================================================
 // Test Runner Entrypoint
 // =============================================================================
@@ -1829,6 +1906,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_ota_parse_rejects_truncated_json_and_malicious_urls);
     RUN_TEST(test_ota_rejects_missing_sha256_hash_and_parses_sha256sums);
     RUN_TEST(test_auth_ota_unlock_window_lifecycle);
+    RUN_TEST(test_g30_encode_boil_temp_commands);
+    RUN_TEST(test_equipment_manager_boil_temp_dispatch_and_telemetry);
 
     return UNITY_END();
 }
