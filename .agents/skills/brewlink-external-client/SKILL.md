@@ -373,6 +373,8 @@ Send immediate hardware commands targeting by `equipment_type` or `slot` (or opt
   * `set_pump`: `params: {"state": true|false}`
   * `set_heat`: `params: {"state": true|false}` (`power_pct` ignored by the G30)
   * `set_target_temp`: `params: {"temp_c": 65.5}`
+  * `set_boil_temp`: `params: {"temp_c": 99.0}` (or `boil_temp_c`, `80.0`–`105.0` °C; sets calibrated local boil point, allowed in `auto_mode`)
+  * `query_boil_temp`: no params required (queries current local boil point, allowed in `auto_mode`)
   * `set_timer`: `params: {"duration_min": 60}`
   * `pause_timer` / `resume_timer` / `cancel_timer`: no params required.
   * `press_set`: press physical SET button on G30 (advance prompt or strike heating).
@@ -701,6 +703,8 @@ Note: telemetry groups fields (`temperature`, `heating`, `pump`, ...; extra flag
 | `set_pump` | `{"state": bool}` | Pump on/off |
 | `set_heat` | `{"state": bool}` | Heater on/off. (`power_pct` is accepted but **ignored**: the G30 has no power command; read `heat_power_pct` for the controller-managed output) |
 | `set_target_temp` | `{"temp_c": number}` | Setpoint |
+| `set_boil_temp` | `{"temp_c": 80.0-105.0}` (or `boil_temp_c`) | Set calibrated local boil point (°C) and follow up with `M` readback (`boil_temp_c` / `boil_c`). Allowed even during `auto_mode: true` |
+| `query_boil_temp` | none | Query current local boil point from G30 (`boil_temp_c` / `boil_c`). Allowed even during `auto_mode: true` |
 | `temp_up` / `temp_down` | none | Raise / lower the setpoint by 1 °C |
 | `delayed_heat` | `{"minutes": 0-999, "seconds": 0-59}` | Schedule a delayed heating start (see `delayed_heat` state flag) |
 | `set_timer` | `{"duration_min": int}` | Start timer |
@@ -716,7 +720,7 @@ Note: telemetry groups fields (`temperature`, `heating`, `pump`, ...; extra flag
 | `disconnect_manual` / `disconnect_auto` | none | Leave manual / auto mode on the G30 without cancelling the session |
 | `load_recipe` | `{"recipe": {...}}` | Upload recipe (6.1.4) |
 
-While a recipe is running (`auto_mode: true`), `set_timer`, `cancel_timer`, `set_target_temp`, `temp_up` and `temp_down` are rejected because the G30 is master of the process.
+While a recipe is running (`auto_mode: true`), `set_timer`, `cancel_timer`, `set_target_temp`, `temp_up` and `temp_down` are rejected because the G30 is master of the process (`set_boil_temp` and `query_boil_temp` remain allowed so the local boil threshold can be calibrated mid-brew).
 
 **Not available** (not implemented by BrewLink): firmware version query, and recipe-level options (water-treatment alert, sparge counter/alert, boil power, skip-start) are fixed defaults. Recipe names are upper-cased, stripped to `A-Z 0-9 space - _`, and truncated to 19 characters on the G30.
 
