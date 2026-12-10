@@ -456,14 +456,25 @@ static cJSON *serialize_equipment_slot_cjson(const equipment_slot_t *slot, uint8
 // HTTP Handlers
 // -----------------------------------------------------------------------------
 
-// GET / - Web UI Root
+// GET / - Web UI Root (Pre-compressed Gzip + ETag revalidation)
 static esp_err_t root_get_handler(httpd_req_t *req) {
-    httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    httpd_resp_set_hdr(req, "ETag", PAGE_INDEX_ETAG);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Vary", "Accept-Encoding");
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "Content-Security-Policy", "frame-ancestors 'none'");
-    return httpd_resp_send(req, PAGE_INDEX_HTML, HTTPD_RESP_USE_STRLEN);
+
+    char inm[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof(inm)) == ESP_OK &&
+        strcmp(inm, PAGE_INDEX_ETAG) == 0) {
+        httpd_resp_set_status(req, "304 Not Modified");
+        return httpd_resp_send(req, NULL, 0);
+    }
+
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, (const char *)PAGE_INDEX_HTML_GZ, PAGE_INDEX_HTML_GZ_LEN);
 }
 
 // GET /favicon.svg and /favicon.ico - Browser Favicon
