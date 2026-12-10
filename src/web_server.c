@@ -203,33 +203,6 @@ static bool verify_local_ui_request(httpd_req_t *req, bool require_json_ct) {
     return true;
 }
 
-// Require physical BOOT-button presence (120s OTA unlock window) or valid paired Bearer api_token
-static bool verify_ota_authorization(httpd_req_t *req) {
-    if (auth_manager_is_ota_unlocked()) {
-        return true;
-    }
-
-    char hdr_buf[128] = {0};
-    if (httpd_req_get_hdr_value_str(req, "Authorization", hdr_buf, sizeof(hdr_buf)) == ESP_OK &&
-        auth_manager_verify_token(hdr_buf)) {
-        return true;
-    }
-    if (httpd_req_get_hdr_value_str(req, "X-BrewLink-Token", hdr_buf, sizeof(hdr_buf)) == ESP_OK &&
-        auth_manager_verify_token(hdr_buf)) {
-        return true;
-    }
-
-    httpd_resp_set_status(req, "403 Forbidden");
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(
-        req,
-        "{\"status\":\"error\",\"error_code\":\"OTA_LOCKED\","
-        "\"error\":\"OTA flashing is locked. Press and hold the physical BOOT button on the ESP32 for 3 seconds to unlock (120s window).\"}",
-        HTTPD_RESP_USE_STRLEN
-    );
-    return false;
-}
-
 static size_t decode_hex_bytes(const char *hex_str, uint8_t *out, size_t max_out) {
     if (!hex_str || !out || max_out == 0) return 0;
     size_t slen = strlen(hex_str);
@@ -1820,11 +1793,8 @@ static cJSON *ota_status_to_json(const ota_status_t *st, const char *status_str)
     cJSON_AddBoolToObject(root, "signature_required", st->signature_required);
     cJSON_AddBoolToObject(root, "reboot_deferred", st->reboot_deferred);
 
-    bool ota_unlocked = false;
-    uint32_t ota_unlock_rem = 0;
-    auth_manager_get_ota_unlock_status(&ota_unlocked, &ota_unlock_rem);
-    cJSON_AddBoolToObject(root, "ota_unlocked", ota_unlocked);
-    cJSON_AddNumberToObject(root, "ota_unlock_remaining_sec", ota_unlock_rem);
+    cJSON_AddBoolToObject(root, "ota_unlocked", true);
+    cJSON_AddNumberToObject(root, "ota_unlock_remaining_sec", 0);
 
     g30_state_t g30;
     bool g30_conn = false;
@@ -1935,9 +1905,6 @@ static esp_err_t api_ota_update_post_handler(httpd_req_t *req) {
     if (!verify_local_ui_request(req, true)) {
         return ESP_OK;
     }
-    if (!verify_ota_authorization(req)) {
-        return ESP_OK;
-    }
 
     bool force_reboot = false;
     bool allow_downgrade = false;
@@ -1993,10 +1960,6 @@ static esp_err_t api_ota_update_post_handler(httpd_req_t *req) {
 // POST /api/ota/upload - Stream manual firmware binary (-firmware.bin or -factory.bin)
 static esp_err_t api_ota_upload_post_handler(httpd_req_t *req) {
     if (!verify_local_ui_request(req, false)) {
-        httpd_resp_set_hdr(req, "Connection", "close");
-        return (req->content_len > 0) ? ESP_FAIL : ESP_OK;
-    }
-    if (!verify_ota_authorization(req)) {
         httpd_resp_set_hdr(req, "Connection", "close");
         return (req->content_len > 0) ? ESP_FAIL : ESP_OK;
     }
