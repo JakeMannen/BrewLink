@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>BrewLink AIoT Gateway</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="shortcut icon" href="/favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <!-- INLINE_FAVICON_SVG -->
+    <div>
+      <h1>BrewLink <span class="ver-pill" id="header-version-tag">v...</span></h1>
+      <div class="sub">ESP32 Multi-Device AIoT Brewing Gateway</div>
+    </div>
+  </div>
+  <div class="badges">
+    <div class="chip clickable" onclick="switchTabDirect('tab-wifi')"><span class="dot" id="badge-wifi-dot"></span><span id="badge-wifi-text">Wi-Fi: ...</span></div>
+    <div class="chip clickable" onclick="switchTabDirect('tab-mqtt')"><span class="dot" id="badge-mqtt-dot"></span><span id="badge-mqtt-text">MQTT: ...</span></div>
+    <div class="chip clickable" onclick="switchTabDirect('tab-pairing')"><span class="dot" id="badge-pair-dot"></span><span id="badge-pair-text">Client: Unpaired</span></div>
+    <div class="chip clickable" onclick="switchTabDirect('tab-ble')"><span class="dot blue" id="badge-ble-dot"></span><span id="badge-ble-text">BLE: 0 / 3</span></div>
+    <div class="chip clickable" onclick="switchTabDirect('tab-firmware')"><span class="dot green" id="badge-fw-dot"></span><span id="badge-fw-text">FW: v...</span></div>
+  </div>
+</header>
+
+<nav class="nav" role="tablist">
+  <button class="tab-btn active" data-tab="tab-overview" onclick="switchTab('tab-overview',this)"><span class="idx">00</span>Overview</button>
+  <button class="tab-btn" data-tab="tab-wifi" onclick="switchTab('tab-wifi',this)"><span class="idx">01</span>Wi-Fi Setup</button>
+  <button class="tab-btn" data-tab="tab-mqtt" onclick="switchTab('tab-mqtt',this)"><span class="idx">02</span>MQTT Broker</button>
+  <button class="tab-btn" data-tab="tab-pairing" onclick="switchTab('tab-pairing',this)"><span class="idx">03</span>Client Pairing</button>
+  <button class="tab-btn" data-tab="tab-ble" onclick="switchTab('tab-ble',this)"><span class="idx">04</span>Bluetooth</button>
+  <button class="tab-btn" data-tab="tab-g30" id="nav-tab-g30" onclick="switchTab('tab-g30',this)"><span class="idx">05</span>G30 Controller</button>
+  <button class="tab-btn" data-tab="tab-firmware" id="nav-tab-firmware" onclick="switchTab('tab-firmware',this)"><span class="idx">06</span>Firmware OTA</button>
+</nav>
+
+<div id="ota-global-bar" class="ota-global-bar" style="display:none;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+    <div><strong id="ota-global-title">Background Firmware Update:</strong> <span id="ota-global-msg">Starting...</span></div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <strong class="mono" id="ota-global-pct">0%</strong>
+      <button class="btn btn-sm btn-secondary" onclick="switchTabDirect('tab-firmware')">Details</button>
+    </div>
+  </div>
+  <div class="progress-wrap" id="ota-global-prog-wrap" style="margin:8px 0 0;height:6px;"><div class="progress-bar" id="ota-global-progress"></div></div>
+</div>
+
+<!-- TAB 0: OVERVIEW (AIoT BENTO DASHBOARD) -->
+<div id="tab-overview" class="panel active">
+  <div class="bento-3">
+    <!-- Tile 01: System & Memory -->
+    <div class="card">
+      <div class="tile-head">
+        <span class="tile-title"><span class="num">01</span>GATEWAY CORE</span>
+        <span class="tag tag-green" id="ov-sys-badge">NOMINAL</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;">
+        <div>
+          <div class="kpi-val accent" id="ov-heap-kb">--</div>
+          <div class="kpi-sub">FREE HEAP (KB) &middot; MIN <span id="ov-min-heap-kb">--</span></div>
+        </div>
+        <div style="text-align:right;">
+          <div class="mono" style="font-size:1.1rem;font-weight:700;" id="ov-uptime">--</div>
+          <div class="kpi-sub">UPTIME</div>
+        </div>
+      </div>
+      <div class="seg-meter" id="ov-heap-meter" aria-label="Heap health"></div>
+      <div class="kv-grid" style="margin-top:12px;">
+        <div class="kv-box"><div class="kv-label">Firmware</div><div class="kv-value" id="ov-fw-ver">v--</div></div>
+        <div class="kv-box"><div class="kv-label">Partition</div><div class="kv-value" id="ov-fw-part">--</div></div>
+      </div>
+    </div>
+
+    <!-- Tile 02: Network & Relay -->
+    <div class="card">
+      <div class="tile-head">
+        <span class="tile-title"><span class="num">02</span>NETWORK &amp; RELAY</span>
+        <span class="tag tag-muted" id="ov-net-badge">CHECKING</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-box"><div class="kv-label">Wi-Fi STA</div><div class="kv-value" id="ov-wifi-ssid">--</div></div>
+        <div class="kv-box"><div class="kv-label">IP Address</div><div class="kv-value" id="ov-wifi-ip">--</div></div>
+        <div class="kv-box"><div class="kv-label">MQTT Broker</div><div class="kv-value" id="ov-mqtt-state">Offline</div></div>
+        <div class="kv-box"><div class="kv-label">SoftAP</div><div class="kv-value" id="ov-ap-ssid">BrewLink-Setup</div></div>
+      </div>
+      <div class="mt-auto control-group">
+        <button class="btn btn-sm btn-secondary" onclick="switchTabDirect('tab-wifi')">Wi-Fi</button>
+        <button class="btn btn-sm btn-secondary" onclick="switchTabDirect('tab-mqtt')">MQTT</button>
+      </div>
+    </div>
+
+    <!-- Tile 03: BLE Multi-Central Slots -->
+    <div class="card">
+      <div class="tile-head">
+        <span class="tile-title"><span class="num">03</span>BLE EQUIPMENT</span>
+        <span class="tag tag-blue" id="ov-ble-badge">0 / 3</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:14px;">
+        <div class="gauge-wrap sm" style="margin:0;flex-shrink:0;">
+          <svg class="gauge-svg" viewBox="0 0 120 120">
+            <circle class="gauge-bg" cx="60" cy="60" r="48"></circle>
+            <circle class="gauge-fg" id="ov-ble-ring" cx="60" cy="60" r="48" stroke-dasharray="301.59" stroke-dashoffset="301.59"></circle>
+          </svg>
+          <div class="gauge-center">
+            <div class="gauge-num" id="ov-ble-count">0/3</div>
+            <div class="gauge-lbl">SLOTS</div>
+          </div>
+        </div>
+        <div class="ov-list" id="ov-ble-list" style="flex:1;margin-top:0;">
+          <div class="ov-item"><span style="color:var(--muted);">No equipment paired</span></div>
+        </div>
+      </div>
+      <div class="mt-auto control-group">
+        <button class="btn btn-sm btn-secondary" onclick="switchTabDirect('tab-ble')">Manage BLE</button>
+      </div>
+    </div>
+
+    <!-- Tile 04: Live Equipment Registry (Span 2) -->
+    <div class="card span-2">
+      <div class="tile-head">
+        <span class="tile-title"><span class="num">04</span>CONNECTED EQUIPMENT</span>
+        <span class="tag tag-blue" id="ov-eq-count-badge">PER-EQUIPMENT SCHEMAS</span>
+      </div>
+      <div id="ov-equipment-grid" class="bento-2">
+        <!-- Populated by EQUIPMENT_RENDERERS (G30 + future equipment slots) -->
+      </div>
+    </div>
+
+    <!-- Tile 05: External Client Pairing & OTA Quick Actions -->
+    <div class="card">
+      <div class="tile-head">
+        <span class="tile-title"><span class="num">05</span>ACCESS &amp; OTA</span>
+        <span class="tag tag-muted" id="ov-pair-badge">UNPAIRED</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-box"><div class="kv-label">Paired Client</div><div class="kv-value" id="ov-pair-client">None</div></div>
+        <div class="kv-box"><div class="kv-label">OTA Lock</div><div class="kv-value" id="ov-ota-lock">Locked</div></div>
+      </div>
+      <div class="ov-item" style="margin-top:10px;">
+        <span style="color:var(--muted);">Pairing Window</span>
+        <strong id="ov-pair-win" style="color:var(--accent-bright);">Closed</strong>
+      </div>
+      <div class="mt-auto control-group">
+        <button class="btn btn-sm" onclick="switchTabDirect('tab-pairing')">Pairing</button>
+        <button class="btn btn-sm btn-secondary" onclick="switchTabDirect('tab-firmware')">Firmware</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 1: WIFI -->
+<div id="tab-wifi" class="panel">
+  <div class="card">
+    <h2><span><span class="num">01</span>Current Network Status</span></h2>
+    <div class="kv-grid">
+      <div class="kv-box"><div class="kv-label">Station (STA) Status</div><div class="kv-value" id="sta-status-text">Checking...</div></div>
+      <div class="kv-box"><div class="kv-label">Station IP Address</div><div class="kv-value" id="sta-ip-text">None</div></div>
+      <div class="kv-box"><div class="kv-label">Setup SoftAP</div><div class="kv-value" id="ap-ssid-text">BrewLink-Setup</div></div>
+      <div class="kv-box"><div class="kv-label">Setup SoftAP IP</div><div class="kv-value">192.168.4.1</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">02</span>Discovered Wi-Fi Networks</span><button class="btn btn-sm btn-secondary" id="btn-scan-wifi" onclick="scanWiFi()">Scan Networks</button></h2>
+    <div class="alert" id="alert-wifi"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>SSID</th><th>Signal</th><th>Security</th><th>Action</th></tr></thead>
+        <tbody id="wifi-scan-tbody"><tr><td colspan="4" class="empty-state">Click 'Scan Networks' to discover nearby Wi-Fi APs</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">03</span>Connect to Wi-Fi</span></h2>
+    <div class="grid2">
+      <div class="form-group">
+        <label for="wifi-ssid">Network SSID</label>
+        <input type="text" id="wifi-ssid" placeholder="Select from list or type SSID">
+      </div>
+      <div class="form-group">
+        <label for="wifi-pass">Network Password</label>
+        <input type="password" id="wifi-pass" placeholder="Enter WPA/WPA2 password">
+      </div>
+    </div>
+    <button class="btn" id="btn-connect-wifi" onclick="connectWiFi()">Save &amp; Connect Wi-Fi</button>
+  </div>
+</div>
+
+<!-- TAB 2: MQTT -->
+<div id="tab-mqtt" class="panel">
+  <div class="card">
+    <h2><span><span class="num">01</span>MQTT Broker Configuration</span></h2>
+    <div class="alert" id="alert-mqtt"></div>
+    <div class="form-group">
+      <label for="mqtt-uri">Broker URI</label>
+      <input type="text" id="mqtt-uri" placeholder="mqtt://192.168.1.100:1883">
+    </div>
+    <div class="grid2">
+      <div class="form-group">
+        <label for="mqtt-user">Username (Optional)</label>
+        <input type="text" id="mqtt-user" placeholder="brewlink_user">
+      </div>
+      <div class="form-group">
+        <label for="mqtt-pass">Password (Optional)</label>
+        <input type="password" id="mqtt-pass" placeholder="••••••••">
+      </div>
+    </div>
+    <div class="form-group">
+      <label for="mqtt-prefix">Topic Prefix</label>
+      <input type="text" id="mqtt-prefix" value="brewlink/">
+    </div>
+    <button class="btn" onclick="saveMQTT()">Save &amp; Connect Broker</button>
+  </div>
+</div>
+
+<!-- TAB 3: CLIENT PAIRING -->
+<div id="tab-pairing" class="panel">
+  <div class="card">
+    <h2><span><span class="num">01</span>External Client Pairing (WebSockets / MQTT / REST)</span><span class="tag tag-muted" id="pair-status-badge">Unpaired</span></h2>
+    <div class="alert" id="alert-pair"></div>
+    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:12px;">Hold the physical <strong>BOOT</strong> button on the ESP32 for 3 seconds (or click below) to open a 60-second <strong>Push-Button Pairing &amp; Network Broadcast</strong> window. External clients on the LAN or MQTT broker automatically discover BrewLink, pair without needing a code, and receive a unique <code>&lt;name&gt;-&lt;suffix&gt;</code> identity.</p>
+    <div id="pair-pin-box" style="display:none;padding:14px 16px;background:var(--accent-soft);border:1px solid rgba(56,189,248,0.45);border-radius:10px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div class="mono" style="font-weight:700;color:var(--accent-bright);font-size:0.86rem;">BROADCASTING PAIRING MODE (UDP :53540 &amp; MQTT)</div>
+        <span class="tag tag-blue">Expires in <span id="pair-rem-sec">60</span>s</span>
+      </div>
+      <div style="font-size:0.8rem;color:var(--muted);margin-top:6px;">Waiting for external client to claim pairing automatically (<code>tools/beerxml_uploader.py --pair</code>)...</div>
+      <div style="font-size:0.78rem;color:var(--muted);margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">Optional manual PIN (if required by client): <strong id="pair-pin-code" class="mono" style="letter-spacing:2px;color:var(--text);">------</strong></div>
+    </div>
+    <div class="kv-grid" style="margin-bottom:14px;">
+      <div class="kv-box">
+        <div class="kv-label">Active Paired Client</div>
+        <div class="kv-value" id="pair-client-name">None</div>
+      </div>
+      <div class="kv-box">
+        <div class="kv-label">Authentication Mode</div>
+        <div class="kv-value" style="font-size:0.78rem;color:var(--muted);">Bearer API Token (REST/WS) &amp; HMAC-SHA256 (MQTT)</div>
+      </div>
+    </div>
+    <button class="btn" onclick="startPairingWindow()">Start 60s Pairing Broadcast</button>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">02</span>Paired External Clients</span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Client Unique Name</th><th>MQTT Topic Key</th><th>Status</th><th>Action</th></tr></thead>
+        <tbody id="pair-clients-tbody"><tr><td colspan="4" class="empty-state">No external clients currently paired</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">03</span>Connection &amp; Discovery Endpoints</span></h2>
+    <div style="font-size:0.84rem;color:var(--muted);margin-bottom:10px;">External clients discover BrewLink during pairing and connect using the endpoints below:</div>
+    <div class="mono" style="background:#0d1015;padding:14px;border:1px solid var(--border);border-radius:8px;font-size:0.8rem;line-height:1.95;">
+      <div><strong>UDP Broadcast Discovery:</strong> <span style="color:var(--accent-bright);">UDP 255.255.255.255:53540</span></div>
+      <div><strong>MQTT Discovery Topic:</strong> <span style="color:var(--accent-bright);">brewlink/discovery/&lt;gateway_id&gt;</span></div>
+      <div><strong>WebSocket URL:</strong> <span style="color:var(--accent-bright);" id="pair-ep-ws">ws://&lt;IP&gt;/ws</span></div>
+      <div><strong>HTTP REST Base:</strong> <span style="color:var(--accent-bright);" id="pair-ep-http">http://&lt;IP&gt;/api/equipment/recipe</span></div>
+      <div><strong>MQTT Namespace:</strong> <span style="color:var(--accent-bright);">brewlink/&lt;topic_key&gt;/&lt;gateway_id&gt;/...</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 4: BLUETOOTH -->
+<div id="tab-ble" class="panel">
+  <div class="card">
+    <h2><span><span class="num">01</span>Paired Bluetooth Equipment (Max 3)</span><span class="tag tag-blue" id="ble-conn-badge">0 / 3 Active</span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Slot</th><th>Device Name</th><th>Type</th><th>Status</th><th>MAC Address</th><th>RSSI</th><th>Action</th></tr></thead>
+        <tbody id="ble-peers-tbody"><tr><td colspan="7" class="empty-state">No Bluetooth equipment paired</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">02</span>Discover Bluetooth Equipment</span><button class="btn btn-sm btn-secondary" id="btn-scan-ble" onclick="scanBLE()">Scan for Devices</button></h2>
+    <div class="alert" id="alert-ble"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Device Name</th><th>MAC Address</th><th>RSSI</th><th>Equipment Type</th><th>Action</th></tr></thead>
+        <tbody id="ble-scan-tbody"><tr><td colspan="5" class="empty-state">Click 'Scan for Devices' to search for Grainfather G30 brewing controllers</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 5: G30 CONTROLLER -->
+<div id="tab-g30" class="panel">
+  <div id="g30-disconnected-banner" class="g30-banner-warn">
+    <div>
+      <strong>Grainfather G30 Not Connected</strong>
+      <div style="font-size:0.82rem;color:var(--muted);margin-top:2px;">Connect your G30 controller in the Bluetooth Equipment tab to enable controls.</div>
+    </div>
+    <button class="btn btn-sm btn-secondary" onclick="switchTabDirect('tab-ble')">Go to Bluetooth</button>
+  </div>
+
+  <div id="g30-connected-banner" class="g30-banner-conn" style="display:none;">
+    <div>
+      <strong>Grainfather G30 Connected</strong>
+      <span id="g30-conn-detail" class="mono" style="font-size:0.8rem;margin-left:8px;"></span>
+    </div>
+    <span class="tag tag-green" id="g30-mode-tag">Online</span>
+  </div>
+
+  <div id="g30-control-container" class="g30-disabled">
+    <div class="bento-3">
+      <!-- G30 Tile 01: Kettle Temp Gauge & Sparkline -->
+      <div class="card">
+        <div class="tile-head">
+          <span class="tile-title"><span class="num">01</span>KETTLE TEMP</span>
+          <span id="g30-stage-tag" class="tag tag-blue">Idle</span>
+        </div>
+        <div class="gauge-wrap">
+          <svg class="gauge-svg" viewBox="0 0 120 120">
+            <circle class="gauge-bg" cx="60" cy="60" r="48"></circle>
+            <circle class="gauge-fg" id="g30-temp-ring" cx="60" cy="60" r="48" stroke-dasharray="301.59" stroke-dashoffset="301.59"></circle>
+          </svg>
+          <div class="gauge-center">
+            <div class="gauge-num"><span id="g30-cur-temp">--.-</span><span style="font-size:0.9rem;color:var(--muted);">°C</span></div>
+            <div class="gauge-lbl">CURRENT</div>
+          </div>
+        </div>
+        <div class="kv-grid" style="margin-top:8px;">
+          <div class="kv-box"><div class="kv-label">Target</div><div class="kv-value" style="color:var(--accent-bright);"><span id="g30-tgt-temp">--.-</span> °C</div></div>
+          <div class="kv-box"><div class="kv-label">Boil Point</div><div class="kv-value"><span id="g30-boil-temp">100.0</span> °C</div></div>
+        </div>
+        <div class="spark-wrap">
+          <div class="spark-head"><span>Temp Trend</span><span id="g30-spark-range">--</span></div>
+          <svg class="spark-svg" id="g30-spark-svg" viewBox="0 0 220 44" preserveAspectRatio="none">
+            <polyline id="g30-spark-line" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points=""></polyline>
+            <circle id="g30-spark-dot" cx="-10" cy="-10" r="3" fill="#38bdf8"></circle>
+          </svg>
+        </div>
+      </div>
+
+      <!-- G30 Tile 02: Power & Pump -->
+      <div class="card">
+        <div class="tile-head">
+          <span class="tile-title"><span class="num">02</span>ELEMENT &amp; PUMP</span>
+          <span id="g30-heat-badge" class="tag tag-muted">Heat OFF</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;">
+          <div class="kpi-val accent" id="g30-heat-pwr">0%</div>
+          <div class="kpi-sub">HEATING OUTPUT</div>
+        </div>
+        <div class="seg-meter" id="g30-power-meter" aria-label="Heating power"></div>
+        <div class="kv-box" style="margin-top:14px;">
+          <div class="kv-label">Recirculation Pump</div>
+          <div style="margin-top:4px;"><span id="g30-pump-badge" class="tag tag-muted">Pump OFF</span></div>
+        </div>
+        <div class="mt-auto">
+          <div class="grid2" style="gap:8px;">
+            <button class="btn btn-sm btn-success" id="btn-pump-on" onclick="setG30Pump(true)">Start Pump</button>
+            <button class="btn btn-sm btn-danger" id="btn-pump-off" onclick="setG30Pump(false)">Stop Pump</button>
+            <button class="btn btn-sm btn-success" id="btn-heat-on" onclick="setG30Heat(true)">Start Heat</button>
+            <button class="btn btn-sm btn-danger" id="btn-heat-off" onclick="setG30Heat(false)">Stop Heat</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- G30 Tile 03: Step & Boil Timer -->
+      <div class="card">
+        <div class="tile-head">
+          <span class="tile-title"><span class="num">03</span>STEP &amp; BOIL TIMER</span>
+          <span id="g30-timer-badge" class="tag tag-muted">Inactive</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+          <div class="temp-display">
+            <span class="temp-val" id="g30-timer-clock" style="color:var(--accent-bright);">--:--</span>
+          </div>
+          <button class="btn btn-sm btn-secondary" id="btn-g30-timer-toggle" onclick="toggleG30Timer()" style="display:none;" title="Pause or Resume Timer">Pause</button>
+        </div>
+        <div class="kpi-sub" style="display:flex;justify-content:space-between;">
+          <span id="g30-timer-subtext">no timer</span>
+          <span>Total: <strong id="g30-timer-total">--</strong></span>
+        </div>
+        <div class="progress-wrap" style="margin-top:12px;">
+          <div class="progress-bar" id="g30-timer-bar"></div>
+        </div>
+        <div id="g30-alert-box" style="display:none;margin-top:12px;padding:10px 12px;background:var(--accent-soft);border:1px solid rgba(56,189,248,0.5);border-radius:8px;">
+          <div style="font-size:0.82rem;margin-bottom:8px;"><strong>Interaction Alert:</strong> <span id="g30-alert-msg"></span></div>
+          <div class="control-group">
+            <button class="btn btn-sm btn-success" id="btn-g30-press-set" onclick="pressG30Set()" style="display:none;">Press SET / Heat</button>
+            <button class="btn btn-sm" id="btn-g30-ack" onclick="ackG30Prompt()">Acknowledge</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- G30 Tile 04: Setpoint, Boil Point & Manual Timer -->
+    <div class="card">
+      <h2><span><span class="num">04</span>Manual Setpoints &amp; Timer Controls</span></h2>
+      <div class="alert" id="alert-g30-control"></div>
+      <div id="g30-auto-master-banner" style="display:none;margin-bottom:12px;padding:10px 14px;background:var(--accent-soft);border:1px solid rgba(56,189,248,0.45);border-radius:8px;font-size:0.84rem;">
+        <strong>G30 Controller is Master:</strong> Automated recipe is ongoing. Setpoints, mash/boil steps, and timers are controlled by the G30 hardware.
+      </div>
+      <div class="bento-3" style="margin-bottom:0;">
+        <div class="form-group" id="g30-manual-temp-group" style="margin-bottom:0;">
+          <label for="g30-set-temp-input">Target Temperature (°C)</label>
+          <div class="control-group">
+            <input type="number" id="g30-set-temp-input" step="0.5" min="20" max="100" style="max-width:120px;" placeholder="65.0">
+            <button class="btn btn-sm" onclick="setG30TargetTemp()">Set Setpoint</button>
+          </div>
+          <div class="chip-row">
+            <button class="chip-btn" onclick="fillTargetTemp(55.0)">55°C</button>
+            <button class="chip-btn" onclick="fillTargetTemp(65.0)">65°C</button>
+            <button class="chip-btn" onclick="fillTargetTemp(75.0)">75°C</button>
+            <button class="chip-btn" onclick="fillTargetTemp(100.0)">100°C</button>
+          </div>
+        </div>
+
+        <div class="form-group" id="g30-boil-temp-group" style="margin-bottom:0;">
+          <label for="g30-set-boil-input">Local Boil Point (°C)</label>
+          <div class="control-group">
+            <input type="number" id="g30-set-boil-input" step="0.5" min="80" max="105" style="max-width:110px;" placeholder="100.0">
+            <button class="btn btn-sm" onclick="setG30BoilTemp()">Set Boil</button>
+            <button class="btn btn-sm btn-secondary" onclick="queryG30BoilTemp()" title="Read current boil point from G30">Query</button>
+          </div>
+          <div class="chip-row">
+            <button class="chip-btn" onclick="fillBoilTemp(98.0)">98.0°C</button>
+            <button class="chip-btn" onclick="fillBoilTemp(99.0)">99.0°C</button>
+            <button class="chip-btn" onclick="fillBoilTemp(99.5)">99.5°C</button>
+            <button class="chip-btn" onclick="fillBoilTemp(100.0)">100.0°C</button>
+          </div>
+        </div>
+
+        <div class="form-group" id="g30-manual-timer-group" style="margin-bottom:0;">
+          <label for="g30-set-timer-input">Countdown Timer (Minutes)</label>
+          <div class="control-group">
+            <input type="number" id="g30-set-timer-input" step="1" min="1" max="180" style="max-width:100px;" placeholder="60">
+            <button class="btn btn-sm" onclick="setG30ManualTimer()">Start</button>
+            <button class="btn btn-sm btn-secondary" onclick="cancelG30ManualTimer()">Cancel</button>
+          </div>
+          <div class="chip-row">
+            <button class="chip-btn" onclick="fillManualTimer(15)">15m</button>
+            <button class="chip-btn" onclick="fillManualTimer(30)">30m</button>
+            <button class="chip-btn" onclick="fillManualTimer(60)">60m</button>
+            <button class="chip-btn" onclick="fillManualTimer(90)">90m</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- G30 Tile 05: BeerXML Recipe Upload -->
+    <div class="card">
+      <h2><span><span class="num">05</span>BeerXML Recipe Upload</span><span class="tag tag-blue">Automated Mash / Boil</span></h2>
+      <div class="alert" id="alert-g30-recipe"></div>
+      <div class="form-group">
+        <label for="g30-beerxml-input">Paste BeerXML Document Text</label>
+        <textarea id="g30-beerxml-input" class="textarea-xml" placeholder="Paste raw BeerXML content here (&lt;?xml... &lt;RECIPES&gt;&lt;RECIPE&gt;...&lt;/RECIPE&gt;&lt;/RECIPES&gt;)"></textarea>
+      </div>
+      <div class="control-group">
+        <button class="btn btn-secondary" onclick="parseAndPreviewBeerXML()">Parse &amp; Preview Recipe</button>
+        <button class="btn btn-sm btn-secondary" onclick="loadSampleBeerXML()">Insert Sample Recipe</button>
+      </div>
+
+      <div id="g30-recipe-preview" class="preview-card" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 class="mono" style="font-size:0.9rem;color:var(--accent-bright);">RECIPE PREVIEW: <span id="prev-name" style="color:var(--text);"></span></h3>
+          <span class="mono" style="font-size:0.8rem;color:var(--muted);">Boil: <strong id="prev-boil" style="color:var(--text);"></strong> min</span>
+        </div>
+        <div id="prev-step-track" class="step-track"></div>
+        <div class="control-group" style="margin:10px 0 12px;font-size:0.82rem;">
+          <span class="mono">Mash Vol: <input type="number" id="prev-mash-vol" step="0.5" style="width:72px;padding:4px 6px;font-size:0.82rem;" value="16.5"> L</span>
+          <span class="mono">Sparge: <input type="number" id="prev-sparge-vol" step="0.5" style="width:72px;padding:4px 6px;font-size:0.82rem;" value="14.0"> L</span>
+        </div>
+        <div class="grid2">
+          <div>
+            <strong class="mono" style="font-size:0.74rem;color:var(--muted);text-transform:uppercase;">Mash Steps (<span id="prev-step-count">0</span>)</strong>
+            <table style="font-size:0.8rem;margin-top:4px;">
+              <thead><tr><th>Step</th><th>Temp</th><th>Duration</th></tr></thead>
+              <tbody id="prev-steps-tbody"></tbody>
+            </table>
+          </div>
+          <div>
+            <strong class="mono" style="font-size:0.74rem;color:var(--muted);text-transform:uppercase;">Boil Additions (<span id="prev-hop-count">0</span>)</strong>
+            <table style="font-size:0.8rem;margin-top:4px;">
+              <thead><tr><th>Stop</th><th>Time Left</th></tr></thead>
+              <tbody id="prev-hops-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div style="margin-top:14px;">
+          <button class="btn btn-success" id="btn-send-recipe" onclick="sendParsedRecipe()">Send Recipe to Grainfather G30</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 6: FIRMWARE UPDATE (OTA & MANUAL UPLOAD) -->
+<div id="tab-firmware" class="panel">
+  <div id="alert-ota" class="alert"></div>
+  <div class="card">
+    <h2>
+      <span><span class="num">01</span>Current Firmware Status</span>
+      <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="tag tag-muted" id="ota-lock-badge">Locked</span>
+        <span class="tag tag-green" id="ota-state-badge">IDLE</span>
+      </span>
+    </h2>
+    <div class="kv-grid">
+      <div class="kv-box">
+        <div class="kv-label">Installed Version</div>
+        <div class="kv-value" style="font-size:1.25rem;color:var(--accent-bright);" id="ota-cur-ver">--</div>
+      </div>
+      <div class="kv-box">
+        <div class="kv-label">Active / Next OTA Partition</div>
+        <div class="kv-value"><span id="ota-cur-part">--</span> &rarr; <span id="ota-next-part">--</span></div>
+      </div>
+    </div>
+    <div class="step-track" id="ota-stage-track" style="margin-top:14px;">
+      <div class="step-node done" data-step="idle"><div class="step-dot">1</div><div class="step-lbl">Ready</div></div>
+      <div class="step-line"></div>
+      <div class="step-node" data-step="transfer"><div class="step-dot">2</div><div class="step-lbl">Transfer</div></div>
+      <div class="step-line"></div>
+      <div class="step-node" data-step="verify"><div class="step-dot">3</div><div class="step-lbl">Verify</div></div>
+      <div class="step-line"></div>
+      <div class="step-node" data-step="reboot"><div class="step-dot">4</div><div class="step-lbl">Reboot</div></div>
+    </div>
+    <div id="ota-lock-hint" style="font-size:0.82rem;color:var(--muted);margin-top:10px;">Security: Hold the physical <strong>BOOT</strong> button on your ESP32 for 3 seconds to unlock firmware flashing (120s window).</div>
+    <div id="ota-staged-banner" class="modal-ok" style="display:none;margin-top:12px;margin-bottom:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span id="ota-staged-msg">Verified firmware staged on inactive slot.</span>
+        <button class="btn btn-sm btn-success" onclick="restartGateway()">Reboot Into New Firmware</button>
+      </div>
+    </div>
+    <div id="ota-progress-wrap" style="display:none;margin-top:14px;">
+      <div style="display:flex;justify-content:space-between;font-size:0.84rem;">
+        <span id="ota-progress-msg">Updating firmware...</span>
+        <strong class="mono" id="ota-progress-pct">0%</strong>
+      </div>
+      <div class="progress-wrap"><div class="progress-bar" id="ota-progress-bar"></div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">02</span>GitHub Releases &amp; Online OTA</span><button class="btn btn-sm" id="btn-ota-check" onclick="checkFirmwareRelease()">Check for New Release</button></h2>
+    <p style="font-size:0.84rem;color:var(--muted);margin-bottom:10px;">Queries <code>JakeMannen/BrewLink</code> releases for newer ESP32 firmware and streams it directly to the inactive OTA slot.</p>
+    <div id="ota-release-box" class="preview-card" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div><strong id="ota-rel-title">--</strong> <span class="tag tag-muted" id="ota-rel-badge">--</span></div>
+        <a id="ota-rel-link" href="#" target="_blank" rel="noopener" style="color:var(--accent-bright);font-size:0.8rem;">View Release on GitHub &nearr;</a>
+      </div>
+      <div class="mono" style="font-size:0.78rem;color:var(--muted);" id="ota-rel-meta">--</div>
+      <pre id="ota-rel-notes" class="mono" style="margin-top:8px;font-size:0.76rem;color:var(--text);white-space:pre-wrap;max-height:110px;overflow:auto;background:#0d1015;padding:8px;border-radius:6px;border:1px solid var(--border);display:none;"></pre>
+      <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-success" id="btn-ota-install" onclick="promptRemoteReleaseConfirm()" style="display:none;">Download &amp; Install Update</button>
+        <a class="btn btn-secondary btn-sm" id="btn-ota-dl-local" href="#" target="_blank" rel="noopener" style="display:none;">Download File for Manual Upload</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">03</span>Manual Firmware Upload</span><span class="tag tag-blue">.bin / .zip Verified</span></h2>
+    <p style="font-size:0.84rem;color:var(--muted);">Accepted release artifacts: <code>-firmware.bin</code>, <code>-factory.bin</code> (extracts app @ <code>0x10000</code>), or release <code>.zip</code> bundle. Rejects <code>-firmware.elf</code>, <code>-bootloader.bin</code>, <code>-partitions.bin</code>, and corrupt or foreign images before flashing.</p>
+    <input type="file" id="ota-file-input" accept=".bin,.zip,.elf" style="display:none" onchange="handleOtaFileSelect(this.files[0])">
+    <div class="drop-zone" id="ota-drop-zone" onclick="document.getElementById('ota-file-input').click()">
+      <div class="mono" style="font-size:0.95rem;font-weight:700;margin-bottom:4px;color:var(--accent-bright);">DROP RELEASE FILE OR CLICK TO BROWSE</div>
+      <div style="font-size:0.78rem;color:var(--muted);" id="ota-drop-sub">Supports brewlink-esp32dev-v*-firmware.bin, -factory.bin, or .zip</div>
+    </div>
+    <div id="ota-verify-box" class="preview-card" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <strong class="mono" id="ota-file-name">--</strong>
+        <span class="tag tag-muted" id="ota-file-format">--</span>
+      </div>
+      <div class="mono" style="font-size:0.78rem;line-height:1.7;">
+        <div><strong>Detected Image:</strong> <span id="ota-file-proj">--</span> | <strong>Version:</strong> <span id="ota-file-ver">--</span> | <strong>Target:</strong> <span id="ota-file-chip">--</span></div>
+        <div><strong>Build:</strong> <span id="ota-file-build">--</span> | <strong>Payload:</strong> <span id="ota-file-size">--</span></div>
+        <div><strong>Integrity Check:</strong> <span id="ota-file-integrity">--</span></div>
+      </div>
+      <div style="margin-top:12px;">
+        <button class="btn btn-success" id="btn-ota-upload" onclick="uploadVerifiedFirmware()" disabled>Flash Verified Firmware</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div>HEAP: <span id="sys-heap">--</span> KB &middot; MIN: <span id="sys-min-heap">--</span> KB &middot; UPTIME: <span id="sys-uptime">--</span>s</div>
+  <button class="btn btn-sm btn-danger" onclick="restartGateway()">Reboot ESP32</button>
+</footer>
+
+<div id="ota-confirm-modal" class="modal-backdrop" onclick="if(event.target===this)closeOtaConfirmModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="ota-modal-title">
+    <h2 style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span id="ota-modal-title">New Firmware Available</span>
+      <span class="tag tag-blue" id="ota-modal-ver-badge">v--</span>
+    </h2>
+    <p style="font-size:0.88rem;color:var(--text);margin-bottom:10px;" id="ota-modal-summary">A newer BrewLink release is ready to install.</p>
+    <div class="mono" style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;" id="ota-modal-meta">--</div>
+    <pre id="ota-modal-notes" class="mono" style="margin-bottom:12px;font-size:0.76rem;color:var(--text);white-space:pre-wrap;max-height:140px;overflow:auto;background:#0d1015;padding:8px;border-radius:6px;border:1px solid var(--border);display:none;"></pre>
+    <div id="ota-modal-ble-warn" class="modal-warn" style="display:none;"></div>
+    <div id="ota-modal-boiler-warn" class="modal-danger" style="display:none;"></div>
+    <div id="ota-modal-lock-box" class="modal-warn" style="display:none;"></div>
+    <p style="font-size:0.78rem;color:var(--muted);margin-bottom:14px;" id="ota-modal-foot">The ESP32 will download, verify, and flash the firmware in the background, then reboot automatically once verified. You can keep using other tabs or close this page.</p>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+      <button class="btn btn-secondary" onclick="closeOtaConfirmModal()">Not Now</button>
+      <button class="btn btn-success" id="btn-ota-modal-confirm" onclick="confirmAndInstallRemoteRelease()">Update in Background &amp; Reboot</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

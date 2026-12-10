@@ -81,6 +81,7 @@ All agents must strictly obey the non-negotiable architectural and behavioral ru
     *   Return and verify `esp_err_t` on all fallible operations.
     *   Tagged logging with `ESP_LOGI`, `ESP_LOGW`, `ESP_LOGE`, `ESP_LOGD`. No raw `printf()`.
     *   Thread safety via FreeRTOS Mutexes and Queues. Include guards and C++ extern wrappers on all headers.
+    *   **Web UI Asset Pipeline**: Edit UI sources in `web/` (never `src/web_page.h` directly) and run `python3 tools/build_web.py` to regenerate the pre-compressed gzipped `src/web_page.h` before building or committing. Keep UI 100% offline/SoftAP-safe and preserve the visibility/tab-aware polling scheduler.
     *   **Post-Edit Build Verification**: Always run `devcontainer exec pio run -e esp32dev` after finishing ESP code edits and fix any build errors. (Do **not** pass `-t build`; PlatformIO treats the existing `build/` directory as an up-to-date SCons target and skips compiling.)
 3.  **[Secrets & Security Policy](.agents/rules/03-security-secrets.md)**:
     *   Never commit credentials, SSIDs, passwords, or tokens.
