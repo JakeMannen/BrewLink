@@ -275,7 +275,6 @@ async function fetchStatus() {
 
     if (d.system.firmware_version) {
       document.getElementById('header-version-tag').textContent = 'v' + d.system.firmware_version;
-      if (!otaActiveBackground) document.getElementById('badge-fw-text').textContent = 'FW: v' + d.system.firmware_version;
       document.getElementById('ota-cur-ver').textContent = 'v' + d.system.firmware_version;
       document.getElementById('ov-fw-ver').textContent = 'v' + d.system.firmware_version;
     }
@@ -1293,15 +1292,6 @@ function applyOtaStatusUI(d) {
   sb.className = 'tag ' + (d.state === 'error' ? 'tag-danger' : (active || d.state === 'checking' ? 'tag-blue' : 'tag-green'));
   updateOtaStageTrack(d.state || 'idle');
 
-  const fwDot = document.getElementById('badge-fw-dot');
-  const fwTxt = document.getElementById('badge-fw-text');
-  if (active) {
-    fwDot.className = 'dot blue';
-    fwTxt.textContent = d.state === 'rebooting' ? 'FW: Rebooting...' : ('FW: ' + (d.progress_pct || 0) + '%');
-  } else {
-    fwDot.className = 'dot ' + (d.state === 'error' ? 'red' : 'green');
-    if (d.current_version) fwTxt.textContent = 'FW: v' + d.current_version;
-  }
   const pWrap = document.getElementById('ota-progress-wrap');
   const gBar = document.getElementById('ota-global-bar');
   if (active) {
