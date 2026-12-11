@@ -56,6 +56,7 @@ extern "C" {
 #define OTA_PROJECT_NAME_MAX_LEN    32
 #define OTA_TAG_MAX_LEN             48
 #define OTA_URL_MAX_LEN             512
+#define OTA_REDIRECT_URL_MAX_LEN    2048
 #define OTA_ASSET_NAME_MAX_LEN      128
 #define OTA_PARTITION_LABEL_MAX_LEN 20
 #define OTA_MESSAGE_MAX_LEN         160

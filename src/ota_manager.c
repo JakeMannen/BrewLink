@@ -221,7 +221,7 @@ bool ota_validate_github_url(const char *url, bool is_api_url) {
         return false;
     }
     size_t len = strlen(url);
-    if (len >= OTA_URL_MAX_LEN || strncmp(url, "https://", 8) != 0) {
+    if (len >= OTA_REDIRECT_URL_MAX_LEN || strncmp(url, "https://", 8) != 0) {
         return false;
     }
     for (size_t i = 0; i < len; i++) {
@@ -1250,10 +1250,11 @@ static esp_err_t ota_open_validated_https(esp_http_client_handle_t client,
                 }
                 return err;
             }
-            char redir_url[OTA_URL_MAX_LEN] = {0};
-            if (esp_http_client_get_url(client, redir_url, sizeof(redir_url)) != ESP_OK ||
-                !ota_validate_github_url(redir_url, is_api_url)) {
-                ESP_LOGE(TAG, "Blocked untrusted OTA redirect URL");
+            char redir_url[OTA_REDIRECT_URL_MAX_LEN] = {0};
+            esp_err_t url_err = esp_http_client_get_url(client, redir_url, sizeof(redir_url));
+            if (url_err != ESP_OK || !ota_validate_github_url(redir_url, is_api_url)) {
+                ESP_LOGE(TAG, "Blocked untrusted OTA redirect URL (err=%s len=%u url='%s')",
+                         esp_err_to_name(url_err), (unsigned)strlen(redir_url), redir_url);
                 if (err_buf && err_buf_len > 0) {
                     snprintf(err_buf, err_buf_len, "Blocked untrusted or non-HTTPS redirect");
                 }
