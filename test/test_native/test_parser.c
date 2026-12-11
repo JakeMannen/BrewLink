@@ -1676,6 +1676,27 @@ void test_ota_url_allowlist_and_ssrf_blocking(void) {
     TEST_ASSERT_TRUE(ota_validate_github_url("https://objects.githubusercontent.com/github-production-release-asset-2e65be/123?sig=abc", false));
     TEST_ASSERT_TRUE(ota_validate_github_url("https://release-assets.githubusercontent.com/asset/123", false));
 
+    // Signed GitHub CDN redirect URLs routinely exceed 512 bytes (OTA_URL_MAX_LEN)
+    char long_cdn_url[800];
+    snprintf(long_cdn_url, sizeof(long_cdn_url),
+             "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/123456?"
+             "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAI777777777777777%%2F20261211%%2Fus-east-1%%2Fs3%%2Faws4_request&"
+             "X-Amz-Date=20261211T150000Z&X-Amz-Expires=300&X-Amz-Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&"
+             "X-Amz-SignedHeaders=host&actor_id=0&key_id=0&repo_id=123456789&"
+             "response-content-disposition=attachment%%3B%%20filename%%3Dbrewlink-esp32dev-v0.6.1-firmware.bin&"
+             "response-content-type=application%%2Foctet-stream&extra_padding_param=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    TEST_ASSERT_GREATER_THAN_UINT32(OTA_URL_MAX_LEN, strlen(long_cdn_url));
+    TEST_ASSERT_TRUE(ota_validate_github_url(long_cdn_url, false));
+
+    // Reject URLs exceeding OTA_REDIRECT_URL_MAX_LEN
+    char too_long_url[OTA_REDIRECT_URL_MAX_LEN + 16];
+    const char *prefix = "https://release-assets.githubusercontent.com/asset/";
+    size_t plen = strlen(prefix);
+    memcpy(too_long_url, prefix, plen);
+    memset(too_long_url + plen, 'a', sizeof(too_long_url) - plen - 1U);
+    too_long_url[sizeof(too_long_url) - 1U] = '\0';
+    TEST_ASSERT_FALSE(ota_validate_github_url(too_long_url, false));
+
     // Reject HTTP cleartext downgrade, SSRF, arbitrary hosts, userinfo, ports, traversal, javascript:
     TEST_ASSERT_FALSE(ota_validate_github_url("http://github.com/JakeMannen/BrewLink/releases/download/v0.3.0/fw.bin", false));
     TEST_ASSERT_FALSE(ota_validate_github_url("http://api.github.com/repos/JakeMannen/BrewLink/releases/latest", true));
