@@ -12,7 +12,7 @@ This is the primary governance document for Antigravity and any AI assistant ope
 *   **Framework**: **Native ESP-IDF** (v6.1) managed via PlatformIO.
 *   **Core Mission**: Maintain simultaneous BLE Central connections to **at least 3 external equipment devices** (Boilers, Fermenters, Coolers/Heaters), provide bidirectional control (read temperatures/states, write pump/heating controls, transfer brew recipes), map device telemetry to per-equipment data schemas (one schema per supported equipment model), and relay telemetry out over **WiFi (MQTT / HTTP)**. Initial scope focuses on the **Grainfather G30 Connect**, architected for multi-equipment expansion.
 *   **Development Environment**: **VS Code with Dev Containers (`ms-vscode-remote.remote-containers`) & PlatformIO IDE (`platformio.platformio-ide`)**.
-*   **Version Control**: Strict **GitHub Flow** (never push to `main`, never force push, new branches from updated `main`).
+*   **Version Control**: Strict **GitHub Flow** using `gh` as primary CLI with fallback to `git` (never push to `main`, never force push, new feature sessions always start from pulled `origin/main`).
 
 ---
 
@@ -87,11 +87,12 @@ All agents must strictly obey the non-negotiable architectural and behavioral ru
     *   Never commit credentials, SSIDs, passwords, or tokens.
     *   Real secrets remain in `include/secrets.h` (gitignored). Keep `include/secrets.example.h` updated.
 4.  **[GitHub Flow & Version Control](.agents/rules/04-github-flow.md)**:
+    *   **Primary CLI Tool (`gh`, fallback `git`)**: Use `gh` (GitHub CLI) as the main CLI tool for GitHub/remote interactions (`gh repo sync`, `gh pr ...`, `gh run ...`), falling back to `git` for local operations (`status`, `add`, `commit`, `checkout`, `push`) or when `gh` is unavailable or fails.
     *   **Never push to `main`**; all changes reach `main` exclusively via Pull Requests.
-    *   **Never force push** (`--force` or `--force-with-lease`).
-    *   **Always start a new session/feature in a new branch from updated `main`** (`git checkout main && git pull origin main`) unless stated otherwise.
+    *   **Never force push** (`git push --force`, `--force-with-lease`, or `gh repo sync --force`).
+    *   **Always start a new feature session from pulled `origin/main`**: Unless stated otherwise, checkout `main`, pull latest `origin/main` (`gh repo sync -b main` when clean, or fallback `git pull origin main`), and branch off it (`git checkout -b <type>/<name>`).
     *   `main` is always stable and passing CI.
-    *   Short-lived branches off `main` (`feat/*`, `fix/*`, `chore/*`).
+    *   Short-lived branches off `main` (`feat/*`, `fix/*`, `chore/*`, `docs/*`).
     *   Conventional Commit messages and PR templates with hardware testing notes.
 5.  **[Host Environment Protection & Zero-Installation Policy](.agents/rules/05-host-environment-protection.md)**:
     *   **NEVER install software on the host computer** (no frameworks, runtimes, package manager installs, compilers, drivers, or addons).
