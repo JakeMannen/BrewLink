@@ -25,6 +25,7 @@
 #include "config.h"
 #include "wifi_manager.h"
 #include "mqtt_manager.h"
+#include "led_manager.h"
 static const char *TAG = "AUTH_MGR";
 #else
 static uint32_t s_mock_time_ms = 1000;
@@ -36,6 +37,24 @@ static uint32_t s_pin_expires_at_ms = 0;
 static bool     s_window_open = false;
 static uint32_t s_ota_unlock_expires_at_ms = 0;
 static bool     s_ota_unlocked = false;
+static volatile bool s_boot_btn_held = false;
+
+// Safe ESP32 button input GPIOs (excludes 1/3 UART0, 6-11 internal SPI flash, 37/38 unbonded)
+static const int8_t s_safe_button_gpios[] = {
+    0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39
+};
+
+static button_config_t s_active_btn_cfg = {
+    .pin = 0,
+    .active_low = true,
+    .internal_pull = true
+};
+static button_config_t s_pending_btn_cfg = {
+    .pin = 0,
+    .active_low = true,
+    .internal_pull = true
+};
+static bool s_btn_reconfig_pending = false;
 
 static char     s_test_api_token[CONFIG_STORE_TOKEN_MAX_LEN] = {0};
 static char     s_test_topic_key[CONFIG_STORE_TOPIC_KEY_MAX_LEN] = {0};
@@ -769,6 +788,7 @@ esp_err_t auth_manager_claim_pin_ex(const char *pin,
 
     // Dynamically subscribe MQTT client to the paired topic namespace without waiting for reconnect
     mqtt_manager_refresh_pairing_subscriptions();
+    led_manager_trigger_overlay(LED_OVERLAY_PAIR_SUCCESS);
 #else
     // Single-claim lockout: close pairing window immediately
     s_window_open = false;
@@ -1009,18 +1029,44 @@ bool auth_manager_is_ota_unlocked(void) {
 }
 
 #ifdef ESP_PLATFORM
-// Background task on Core 1 polling GPIO 0 (BOOT button) for 3-second hold and broadcasting UDP/MQTT pairing beacons
-#define BOOT_BUTTON_GPIO    GPIO_NUM_0
+// Background task on Core 1 polling the configured physical button for 3-second hold and broadcasting UDP/MQTT pairing beacons
+static void configure_button_gpio_hw(const button_config_t *cfg, int8_t prev_pin) {
+    if (prev_pin > 0 && prev_pin != cfg->pin) {
+        gpio_reset_pin((gpio_num_t)prev_pin);
+    }
+    if (cfg->pin < 0) {
+        ESP_LOGI(TAG, "Physical pairing/setup button disabled");
+        return;
+    }
 
-static void boot_button_monitor_task(void *pvParameters) {
+    bool can_pull = auth_button_gpio_has_internal_pull(cfg->pin);
+    bool use_pull = cfg->internal_pull && can_pull;
     gpio_config_t io_conf = {
-        .pin_bit_mask = (1ULL << BOOT_BUTTON_GPIO),
+        .pin_bit_mask = (1ULL << (uint32_t)cfg->pin),
         .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .pull_up_en = (use_pull && cfg->active_low) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
+        .pull_down_en = (use_pull && !cfg->active_low) ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE
     };
     gpio_config(&io_conf);
+    ESP_LOGI(TAG, "Physical button configured on GPIO %d (active_%s, pull=%s%s)",
+             (int)cfg->pin,
+             cfg->active_low ? "low" : "high",
+             use_pull ? (cfg->active_low ? "internal-up" : "internal-down") : "external",
+             (!can_pull && cfg->internal_pull) ? " [input-only pin]" : "");
+}
+
+static void boot_button_monitor_task(void *pvParameters) {
+    (void)pvParameters;
+    button_config_t local_btn;
+    if (s_auth_mutex != NULL && xSemaphoreTake(s_auth_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        local_btn = s_active_btn_cfg;
+        xSemaphoreGive(s_auth_mutex);
+    } else {
+        config_store_button_defaults(&local_btn);
+    }
+
+    configure_button_gpio_hw(&local_btn, BUTTON_GPIO_DISABLED);
 
     uint32_t hold_start_ms = 0;
     bool holding = false;
@@ -1031,13 +1077,45 @@ static void boot_button_monitor_task(void *pvParameters) {
         uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
         uint32_t now_ms = get_now_ms();
 
-        if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+        // Apply live button GPIO reconfiguration if requested
+        bool need_reconfig = false;
+        int8_t prev_pin = local_btn.pin;
+        if (s_auth_mutex != NULL && xSemaphoreTake(s_auth_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            if (s_btn_reconfig_pending) {
+                local_btn = s_pending_btn_cfg;
+                s_active_btn_cfg = s_pending_btn_cfg;
+                s_btn_reconfig_pending = false;
+                need_reconfig = true;
+            }
+            xSemaphoreGive(s_auth_mutex);
+        }
+        if (need_reconfig) {
+            if (s_boot_btn_held) {
+                s_boot_btn_held = false;
+                led_manager_notify_state_change();
+            }
+            holding = false;
+            triggered = false;
+            configure_button_gpio_hw(&local_btn, prev_pin);
+        }
+
+        bool pressed = false;
+        if (local_btn.pin >= 0) {
+            int lvl = gpio_get_level((gpio_num_t)local_btn.pin);
+            pressed = local_btn.active_low ? (lvl == 0) : (lvl != 0);
+        }
+
+        if (pressed) {
             if (!holding) {
                 holding = true;
                 hold_start_ms = now_ms;
+                s_boot_btn_held = true;
+                led_manager_notify_state_change();
             } else if (!triggered && (uint32_t)(now_ms - hold_start_ms) >= AUTH_BOOT_BTN_HOLD_MS) {
                 triggered = true;
-                ESP_LOGI(TAG, "BOOT button held for 3s -> activating 60s Pairing Broadcast & 120s OTA Unlock!");
+                s_boot_btn_held = false;
+                ESP_LOGI(TAG, "Physical button (GPIO %d) held for 3s -> activating 60s Pairing Broadcast & 120s OTA Unlock!",
+                         (int)local_btn.pin);
                 auth_manager_start_pairing(NULL, NULL);
                 auth_manager_unlock_ota(NULL);
                 wifi_mgr_status_t wstat;
@@ -1045,8 +1123,13 @@ static void boot_button_monitor_task(void *pvParameters) {
                 if (wifi_manager_get_status(&wstat) == ESP_OK && !wstat.ap_active) {
                     wifi_manager_enable_setup_ap();
                 }
+                led_manager_notify_state_change();
             }
         } else {
+            if (s_boot_btn_held) {
+                s_boot_btn_held = false;
+                led_manager_notify_state_change();
+            }
             holding = false;
             triggered = false;
         }
@@ -1065,6 +1148,88 @@ static void boot_button_monitor_task(void *pvParameters) {
 }
 #endif
 
+const int8_t *auth_get_safe_button_gpios(size_t *out_count) {
+    if (out_count != NULL) {
+        *out_count = sizeof(s_safe_button_gpios) / sizeof(s_safe_button_gpios[0]);
+    }
+    return s_safe_button_gpios;
+}
+
+bool auth_validate_button_gpio(int8_t gpio) {
+    if (gpio == -1) {
+        return true; // Disabled
+    }
+    for (size_t i = 0; i < sizeof(s_safe_button_gpios) / sizeof(s_safe_button_gpios[0]); i++) {
+        if (s_safe_button_gpios[i] == gpio) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool auth_button_gpio_has_internal_pull(int8_t gpio) {
+    return (gpio >= 0 && gpio <= 33 && auth_validate_button_gpio(gpio));
+}
+
+esp_err_t auth_validate_button_config(const button_config_t *cfg, char *err_msg, size_t err_len) {
+    if (cfg == NULL) {
+        if (err_msg && err_len > 0) snprintf(err_msg, err_len, "Button configuration is NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!auth_validate_button_gpio(cfg->pin)) {
+        if (err_msg && err_len > 0) {
+            snprintf(err_msg, err_len, "Unsafe or invalid button GPIO %d", (int)cfg->pin);
+        }
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (err_msg && err_len > 0) {
+        err_msg[0] = '\0';
+    }
+    return ESP_OK;
+}
+
+esp_err_t auth_manager_apply_button_config(const button_config_t *cfg) {
+    char err_buf[96] = {0};
+    esp_err_t v = auth_validate_button_config(cfg, err_buf, sizeof(err_buf));
+    if (v != ESP_OK) {
+#ifdef ESP_PLATFORM
+        ESP_LOGW(TAG, "Rejected button config: %s", err_buf);
+#endif
+        return v;
+    }
+#ifdef ESP_PLATFORM
+    if (s_auth_mutex != NULL && xSemaphoreTake(s_auth_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        s_pending_btn_cfg = *cfg;
+        s_btn_reconfig_pending = true;
+        xSemaphoreGive(s_auth_mutex);
+    } else {
+        s_pending_btn_cfg = *cfg;
+        s_btn_reconfig_pending = true;
+    }
+    if (s_boot_btn_task != NULL) {
+        xTaskNotifyGive(s_boot_btn_task);
+    }
+#else
+    s_active_btn_cfg = *cfg;
+#endif
+    return ESP_OK;
+}
+
+esp_err_t auth_manager_get_button_config(button_config_t *out_cfg) {
+    if (out_cfg == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+#ifdef ESP_PLATFORM
+    if (s_auth_mutex != NULL && xSemaphoreTake(s_auth_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        *out_cfg = s_btn_reconfig_pending ? s_pending_btn_cfg : s_active_btn_cfg;
+        xSemaphoreGive(s_auth_mutex);
+        return ESP_OK;
+    }
+#endif
+    *out_cfg = s_active_btn_cfg;
+    return ESP_OK;
+}
+
 esp_err_t auth_manager_init(void) {
 #ifdef ESP_PLATFORM
     if (s_auth_mutex == NULL) {
@@ -1073,6 +1238,15 @@ esp_err_t auth_manager_init(void) {
             return ESP_ERR_NO_MEM;
         }
     }
+
+    config_store_button_defaults(&s_active_btn_cfg);
+    button_config_t stored_btn;
+    if (config_store_get_button(&stored_btn) == ESP_OK &&
+        auth_validate_button_config(&stored_btn, NULL, 0) == ESP_OK) {
+        s_active_btn_cfg = stored_btn;
+    }
+    s_pending_btn_cfg = s_active_btn_cfg;
+    s_btn_reconfig_pending = false;
 
     if (s_boot_btn_task == NULL) {
         BaseType_t ok = xTaskCreatePinnedToCore(
@@ -1091,4 +1265,8 @@ esp_err_t auth_manager_init(void) {
     }
 #endif
     return ESP_OK;
+}
+
+bool auth_manager_is_boot_button_held(void) {
+    return s_boot_btn_held;
 }

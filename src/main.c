@@ -33,6 +33,7 @@
 #include "wifi_manager.h"
 #include "mqtt_manager.h"
 #include "ble_manager.h"
+#include "led_manager.h"
 #include "web_server.h"
 
 static const char *TAG = "BREWLINK_MAIN";
@@ -192,6 +193,11 @@ static void on_ble_peer_lifecycle_event(const ble_peer_device_t *peer, bool conn
 
     publish_equipment_manifest(peer, connected);
     broadcast_equipment_list(NULL);
+    if (connected) {
+        led_manager_trigger_overlay(LED_OVERLAY_PAIR_SUCCESS);
+    } else {
+        led_manager_notify_state_change();
+    }
 }
 
 static void on_ble_cmd_seq_complete(const uint8_t mac[6],
@@ -225,6 +231,9 @@ static void on_ble_cmd_seq_complete(const uint8_t mac[6],
              status_str,
              (int)result);
     web_server_ws_broadcast(ws_ack);
+    if (result != ESP_OK) {
+        led_manager_trigger_overlay(LED_OVERLAY_ERROR_FLASH);
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -720,6 +729,7 @@ static void on_mqtt_connection_status_change(bool connected) {
     } else {
         ESP_LOGW(TAG, "MQTT connection lost; offline state retained locally in RAM.");
     }
+    led_manager_notify_state_change();
 }
 
 // -----------------------------------------------------------------------------
@@ -733,6 +743,7 @@ static void on_wifi_sta_status_change(bool connected, const char *ip) {
         ESP_LOGW(TAG, "Wi-Fi Station offline. Halting MQTT client...");
         mqtt_manager_stop();
     }
+    led_manager_notify_state_change();
 }
 
 // -----------------------------------------------------------------------------
@@ -845,6 +856,9 @@ static void telemetry_relay_task(void *pvParameters) {
 
                     s_prev_state = s_g30_state;
                     s_last_telemetry_pub_ms = now_ms;
+                    if (discrete_changed) {
+                        led_manager_notify_state_change();
+                    }
                 }
             } else {
                 // Fallback payload for raw or non-G30 frames
@@ -881,8 +895,9 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
-    // 2. Initialize Persistent Configuration Store & OTA Manager
+    // 2. Initialize Persistent Configuration Store, Status LED & OTA Manager
     ESP_ERROR_CHECK(config_store_init());
+    ESP_ERROR_CHECK(led_manager_init());
     ESP_ERROR_CHECK(ota_manager_init());
 
     // 3. Derive Gateway Hardware ID
@@ -980,6 +995,7 @@ void app_main(void) {
 
     // 12. Schedule deferred OTA rollback confirmation only after full subsystem startup succeeds
     ota_manager_schedule_boot_confirm();
+    led_manager_set_boot_complete(true);
 
     ESP_LOGI(TAG, "BrewLink Gateway initialization complete! Free Heap: %lu bytes",
              (unsigned long)esp_get_free_heap_size());

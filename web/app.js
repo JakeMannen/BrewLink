@@ -282,6 +282,9 @@ async function fetchStatus() {
       document.getElementById('ota-cur-part').textContent = d.system.running_partition;
       document.getElementById('ov-fw-part').textContent = d.system.running_partition;
     }
+    if (d.led) {
+      updateLedOverview(d.led);
+    }
   } catch (e) { console.error(e); }
 }
 
@@ -1551,13 +1554,361 @@ function uploadVerifiedFirmware() {
   xhr.send(otaVerifiedBlob);
 }
 
+/* Status LED Configuration & Live Preview */
+const LED_SAFE_GPIOS_DEFAULT = [2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33];
+const LED_STRAPPING_GPIOS = new Set([2, 5, 12, 15]);
+const LED_STATE_LABELS = {
+  error: 'Critical Error',
+  ota_updating: 'Firmware OTA Updating',
+  boot_hold: 'BOOT Button Held',
+  pairing: 'Client Pairing / OTA Unlock',
+  ble_pairing: 'BLE Scanning / Connecting',
+  interaction_required: 'Equipment Prompt Required',
+  wifi_setup_ap: 'Wi-Fi Setup SoftAP',
+  wifi_connecting: 'Wi-Fi Connecting',
+  mqtt_degraded: 'MQTT Broker Offline',
+  connected_active: 'Connected (BLE Active)',
+  connected_idle: 'Connected Wi-Fi (Idle)',
+  booting: 'Booting'
+};
+const LED_MODE_LABELS = {
+  disabled: 'Disabled',
+  onboard: 'Onboard Single-Color',
+  rgb_pwm: 'External 4-Pin RGB (PWM)',
+  ws2812: 'External WS2812 / NeoPixel'
+};
+let gLedFormLoaded = false;
+
+function populateLedGpioSelects(gpios) {
+  const list = (Array.isArray(gpios) && gpios.length > 0) ? gpios : LED_SAFE_GPIOS_DEFAULT;
+  const ids = ['led-pin-onboard', 'led-pin-r', 'led-pin-g', 'led-pin-b', 'led-pin-ws2812'];
+  ids.forEach(id => {
+    const sel = document.getElementById(id);
+    if (!sel || sel.options.length === list.length) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    list.forEach(pin => {
+      const opt = document.createElement('option');
+      opt.value = String(pin);
+      let lbl = 'GPIO ' + pin;
+      if (pin === 13) lbl += ' (HUZZAH32 LED)';
+      else if (pin === 2) lbl += ' (DevKitC LED / strapping)';
+      else if (LED_STRAPPING_GPIOS.has(pin)) lbl += ' (strapping)';
+      opt.textContent = lbl;
+      sel.appendChild(opt);
+    });
+    if (prev) sel.value = prev;
+  });
+}
+
+function updateLedOverview(led) {
+  if (!led) return;
+  const rgb = Array.isArray(led.rgb) && led.rgb.length === 3 ? led.rgb : [0, 0, 0];
+  const color = 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
+  const lit = (rgb[0] + rgb[1] + rgb[2]) > 0 && led.mode !== 'disabled';
+
+  const ovDot = document.getElementById('ov-led-dot');
+  const ovTxt = document.getElementById('ov-led-text');
+  if (ovDot) {
+    ovDot.style.background = lit ? color : '#27303d';
+    ovDot.style.boxShadow = lit ? ('0 0 8px ' + color) : 'none';
+  }
+  if (ovTxt) {
+    ovTxt.textContent = led.mode === 'disabled' ? 'Disabled' : (LED_STATE_LABELS[led.state] || led.state || '--');
+  }
+
+  const orb = document.getElementById('led-live-orb');
+  const stTxt = document.getElementById('led-live-state-text');
+  const stBadge = document.getElementById('led-live-state-badge');
+  if (orb) {
+    orb.style.background = lit ? color : '#1e2530';
+    orb.style.boxShadow = lit ? ('0 0 16px ' + color) : 'none';
+  }
+  if (stTxt) stTxt.textContent = LED_STATE_LABELS[led.state] || led.state || '--';
+  if (stBadge) stBadge.textContent = (led.state || '--').toUpperCase().replace(/_/g, ' ');
+}
+
+function applyLedFormVisibility() {
+  const mode = document.getElementById('led-mode').value;
+  document.getElementById('led-sec-onboard').style.display = (mode === 'onboard') ? 'grid' : 'none';
+  document.getElementById('led-sec-rgb-pwm').style.display = (mode === 'rgb_pwm') ? 'block' : 'none';
+  document.getElementById('led-sec-ws2812').style.display  = (mode === 'ws2812')  ? 'grid' : 'none';
+}
+
+function applyLedPreset(preset) {
+  populateLedGpioSelects(LED_SAFE_GPIOS_DEFAULT);
+  const modeEl = document.getElementById('led-mode');
+  if (preset === 'huzzah32') {
+    modeEl.value = 'onboard';
+    document.getElementById('led-pin-onboard').value = '13';
+    document.getElementById('led-onboard-polarity').value = '0';
+  } else if (preset === 'devkitc') {
+    modeEl.value = 'onboard';
+    document.getElementById('led-pin-onboard').value = '2';
+    document.getElementById('led-onboard-polarity').value = '0';
+  } else if (preset === 'rgb_pwm') {
+    modeEl.value = 'rgb_pwm';
+    document.getElementById('led-pin-r').value = '25';
+    document.getElementById('led-pin-g').value = '26';
+    document.getElementById('led-pin-b').value = '27';
+    document.getElementById('led-rgb-polarity').value = '0';
+  } else if (preset === 'ws2812') {
+    modeEl.value = 'ws2812';
+    document.getElementById('led-pin-ws2812').value = '14';
+    document.getElementById('led-color-order').value = 'grb';
+  } else if (preset === 'disabled') {
+    modeEl.value = 'disabled';
+  }
+  applyLedFormVisibility();
+  showAlert('alert-led', 'info', 'Preset loaded — click "Save & Apply LED Config" to activate.');
+}
+
+async function fetchLedConfig(forcePopulate) {
+  try {
+    const res = await fetch('/api/led', {cache: 'no-store'});
+    if (!res.ok) return;
+    const d = await res.json();
+    populateLedGpioSelects(d.safe_gpios);
+    updateLedOverview(d);
+
+    const sumEl = document.getElementById('led-live-mode-summary');
+    if (sumEl) {
+      let pinDesc = '';
+      if (d.mode === 'onboard') pinDesc = ' · GPIO ' + d.pin_onboard + (d.active_low ? ' (active-low)' : ' (active-high)');
+      else if (d.mode === 'rgb_pwm') pinDesc = ' · R=' + d.pin_r + ' G=' + d.pin_g + ' B=' + d.pin_b + (d.active_low ? ' (CA)' : ' (CC)');
+      else if (d.mode === 'ws2812') pinDesc = ' · GPIO ' + d.pin_ws2812 + ' (' + String(d.color_order || 'grb').toUpperCase() + ')';
+      sumEl.textContent = 'Mode: ' + (LED_MODE_LABELS[d.mode] || d.mode) + pinDesc + ' · Brightness ' + d.brightness_pct + '%';
+    }
+
+    if (forcePopulate || !gLedFormLoaded) {
+      document.getElementById('led-mode').value = d.mode || 'onboard';
+      document.getElementById('led-pin-onboard').value = String(d.pin_onboard);
+      document.getElementById('led-pin-r').value = String(d.pin_r);
+      document.getElementById('led-pin-g').value = String(d.pin_g);
+      document.getElementById('led-pin-b').value = String(d.pin_b);
+      document.getElementById('led-pin-ws2812').value = String(d.pin_ws2812);
+      document.getElementById('led-onboard-polarity').value = d.active_low ? '1' : '0';
+      document.getElementById('led-rgb-polarity').value = d.active_low ? '1' : '0';
+      document.getElementById('led-color-order').value = d.color_order || 'grb';
+      document.getElementById('led-brightness').value = String(d.brightness_pct);
+      document.getElementById('led-brightness-val').textContent = d.brightness_pct + '%';
+      applyLedFormVisibility();
+      gLedFormLoaded = true;
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function saveLedConfig() {
+  const mode = document.getElementById('led-mode').value;
+  const pinR = parseInt(document.getElementById('led-pin-r').value, 10);
+  const pinG = parseInt(document.getElementById('led-pin-g').value, 10);
+  const pinB = parseInt(document.getElementById('led-pin-b').value, 10);
+  if (mode === 'rgb_pwm' && (pinR === pinG || pinR === pinB || pinG === pinB)) {
+    showAlert('alert-led', 'danger', 'Red, Green, and Blue GPIOs must be three distinct pins.');
+    return;
+  }
+
+  const activeLow = (mode === 'rgb_pwm')
+    ? (document.getElementById('led-rgb-polarity').value === '1')
+    : (document.getElementById('led-onboard-polarity').value === '1');
+
+  const payload = {
+    mode: mode,
+    pin_onboard: parseInt(document.getElementById('led-pin-onboard').value, 10),
+    pin_r: pinR,
+    pin_g: pinG,
+    pin_b: pinB,
+    pin_ws2812: parseInt(document.getElementById('led-pin-ws2812').value, 10),
+    active_low: activeLow,
+    color_order: document.getElementById('led-color-order').value,
+    brightness_pct: parseInt(document.getElementById('led-brightness').value, 10)
+  };
+
+  const btn = document.getElementById('btn-save-led');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/led', {method: 'POST', headers: BL_JSON_HDR, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (!res.ok || d.status !== 'ok') {
+      showAlert('alert-led', 'danger', d.error || 'Failed to save LED settings');
+      return;
+    }
+    gLedFormLoaded = false;
+    await fetchLedConfig(true);
+    showAlert('alert-led', 'success', d.message || 'LED settings saved and applied!');
+  } catch (e) {
+    showAlert('alert-led', 'danger', 'Error saving LED settings: ' + e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function testLedIdentify() {
+  try {
+    const res = await fetch('/api/led/test', {method: 'POST', headers: BL_JSON_HDR, body: JSON.stringify({})});
+    const d = await res.json();
+    if (res.ok && d.status === 'ok') {
+      showAlert('alert-led', 'info', d.message || 'Running 4s R->G->B->W identify sequence...');
+    } else {
+      showAlert('alert-led', 'danger', d.error || 'Failed to trigger LED test');
+    }
+  } catch (e) { showAlert('alert-led', 'danger', 'LED test error: ' + e); }
+}
+
+async function testLedColor(r, g, b) {
+  try {
+    const res = await fetch('/api/led/test', {
+      method: 'POST',
+      headers: BL_JSON_HDR,
+      body: JSON.stringify({r: r, g: g, b: b, duration_ms: 3000})
+    });
+    const d = await res.json();
+    if (res.ok && d.status === 'ok') {
+      showAlert('alert-led', 'info', 'Previewing RGB(' + r + ', ' + g + ', ' + b + ') for 3 seconds...');
+    } else {
+      showAlert('alert-led', 'danger', d.error || 'Failed to preview LED color');
+    }
+  } catch (e) { showAlert('alert-led', 'danger', 'LED preview error: ' + e); }
+}
+
+/* Physical Pairing / Setup Button Configuration */
+const BTN_SAFE_GPIOS_DEFAULT = [0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39];
+const BTN_INPUT_ONLY_GPIOS = new Set([34, 35, 36, 39]);
+let gBtnFormLoaded = false;
+
+function populateButtonGpioSelect(gpios) {
+  const sel = document.getElementById('btn-pin');
+  if (!sel) return;
+  const list = (Array.isArray(gpios) && gpios.length > 0) ? gpios : BTN_SAFE_GPIOS_DEFAULT;
+  if (sel.options.length === list.length + 1) return;
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const disOpt = document.createElement('option');
+  disOpt.value = '-1';
+  disOpt.textContent = 'Disabled (No physical button)';
+  sel.appendChild(disOpt);
+  list.forEach(pin => {
+    const opt = document.createElement('option');
+    opt.value = String(pin);
+    let lbl = 'GPIO ' + pin;
+    if (pin === 0) lbl += ' (Onboard BOOT — strapping)';
+    else if (pin === 32 || pin === 33) lbl += ' (Recommended external)';
+    else if (BTN_INPUT_ONLY_GPIOS.has(pin)) lbl += ' (input-only, ext. 10k pull)';
+    else if (LED_STRAPPING_GPIOS.has(pin)) lbl += ' (strapping)';
+    opt.textContent = lbl;
+    sel.appendChild(opt);
+  });
+  if (prev !== '') sel.value = prev;
+}
+
+function updateButtonPullHint() {
+  const pin = parseInt(document.getElementById('btn-pin').value, 10);
+  const pullSel = document.getElementById('btn-pull');
+  const note = document.getElementById('btn-pull-note');
+  if (!pullSel || !note) return;
+  if (pin < 0) {
+    pullSel.disabled = true;
+    note.textContent = 'Physical button monitoring is disabled. Pairing and OTA unlock can still be started from the Web UI.';
+  } else if (BTN_INPUT_ONLY_GPIOS.has(pin)) {
+    pullSel.value = '0';
+    pullSel.disabled = true;
+    note.textContent = 'GPIO ' + pin + ' is input-only on ESP32 and has NO internal pull-up/pull-down — wire an external 10 kΩ pull resistor.';
+  } else if (pin === 0) {
+    pullSel.disabled = false;
+    note.textContent = 'GPIO 0 is the onboard BOOT strapping pin. Fine for a DevKitC onboard button, but avoid long external enclosure wires that could trigger download mode on reset.';
+  } else {
+    pullSel.disabled = false;
+    note.textContent = 'GPIO ' + pin + ' supports internal pull-up/pull-down (connect a momentary switch directly between GPIO ' + pin + ' and GND for Active-Low).';
+  }
+}
+
+function applyButtonPreset(preset) {
+  populateButtonGpioSelect(BTN_SAFE_GPIOS_DEFAULT);
+  if (preset === 'ext32') {
+    document.getElementById('btn-pin').value = '32';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '1';
+  } else if (preset === 'ext33') {
+    document.getElementById('btn-pin').value = '33';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '1';
+  } else if (preset === 'ext34') {
+    document.getElementById('btn-pin').value = '34';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '0';
+  } else if (preset === 'boot0') {
+    document.getElementById('btn-pin').value = '0';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '1';
+  } else if (preset === 'disabled') {
+    document.getElementById('btn-pin').value = '-1';
+  }
+  updateButtonPullHint();
+  showAlert('alert-btn', 'info', 'Preset loaded — click "Save & Apply Button Config" to activate.');
+}
+
+async function fetchButtonConfig(forcePopulate) {
+  try {
+    const res = await fetch('/api/button', {cache: 'no-store'});
+    if (!res.ok) return;
+    const d = await res.json();
+    populateButtonGpioSelect(d.safe_gpios);
+
+    const badge = document.getElementById('btn-live-badge');
+    if (badge) {
+      if (d.pin < 0) {
+        badge.className = 'tag tag-muted';
+        badge.textContent = 'DISABLED';
+      } else {
+        badge.className = d.held ? 'tag tag-blue' : 'tag tag-green';
+        badge.textContent = 'GPIO ' + d.pin + (d.held ? ' · HELD' : '');
+      }
+    }
+
+    if (forcePopulate || !gBtnFormLoaded) {
+      document.getElementById('btn-pin').value = String(d.pin);
+      document.getElementById('btn-polarity').value = d.active_low ? '1' : '0';
+      document.getElementById('btn-pull').value = (d.internal_pull && d.has_internal_pull) ? '1' : '0';
+      updateButtonPullHint();
+      gBtnFormLoaded = true;
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function saveButtonConfig() {
+  const pin = parseInt(document.getElementById('btn-pin').value, 10);
+  const payload = {
+    pin: pin,
+    active_low: document.getElementById('btn-polarity').value === '1',
+    internal_pull: (pin >= 0 && !BTN_INPUT_ONLY_GPIOS.has(pin)) ? (document.getElementById('btn-pull').value === '1') : false
+  };
+  const btn = document.getElementById('btn-save-button');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/button', {method: 'POST', headers: BL_JSON_HDR, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (!res.ok || d.status !== 'ok') {
+      showAlert('alert-btn', 'danger', d.error || 'Failed to save button settings');
+      return;
+    }
+    gBtnFormLoaded = false;
+    await fetchButtonConfig(true);
+    showAlert('alert-btn', 'success', d.message || 'Button GPIO settings saved and applied!');
+  } catch (e) {
+    showAlert('alert-btn', 'danger', 'Error saving button settings: ' + e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* Visibility-Aware & Tab-Aware Polling Scheduler (Minimizes Core 0 HTTP Load) */
 const POLL_TASKS = {
   status: {fn: fetchStatus, last: 0, busy: false},
   pair: {fn: fetchPairStatus, last: 0, busy: false},
   ble: {fn: fetchBLEPeers, last: 0, busy: false},
   g30: {fn: fetchG30Status, last: 0, busy: false},
-  ota: {fn: fetchOtaStatus, last: 0, busy: false}
+  ota: {fn: fetchOtaStatus, last: 0, busy: false},
+  led: {fn: () => fetchLedConfig(false), last: 0, busy: false}
 };
 
 function runPoller(key) {
@@ -1576,6 +1927,7 @@ function triggerTabRefresh(tabId) {
   else if (tabId === 'tab-ble') { runPoller('ble'); }
   else if (tabId === 'tab-g30') { runPoller('g30'); }
   else if (tabId === 'tab-firmware') { runPoller('ota'); }
+  else if (tabId === 'tab-led') { fetchLedConfig(true); fetchButtonConfig(true); }
 }
 
 function pollTick() {
@@ -1588,6 +1940,7 @@ function pollTick() {
   if ((gActiveTab === 'tab-ble' || gActiveTab === 'tab-overview') && now - POLL_TASKS.ble.last >= 4000) runPoller('ble');
   if ((gActiveTab === 'tab-firmware' || otaActiveBackground) && now - POLL_TASKS.ota.last >= 2500) runPoller('ota');
   else if (gActiveTab === 'tab-overview' && now - POLL_TASKS.ota.last >= 8000) runPoller('ota');
+  if (gActiveTab === 'tab-led' && now - POLL_TASKS.led.last >= 1500) runPoller('led');
 }
 
 window.onload = () => {

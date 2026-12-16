@@ -34,6 +34,7 @@
   <button class="tab-btn" data-tab="tab-ble" onclick="switchTab('tab-ble',this)"><span class="idx">04</span>Bluetooth</button>
   <button class="tab-btn" data-tab="tab-g30" id="nav-tab-g30" onclick="switchTab('tab-g30',this)"><span class="idx">05</span>G30 Controller</button>
   <button class="tab-btn" data-tab="tab-firmware" id="nav-tab-firmware" onclick="switchTab('tab-firmware',this)"><span class="idx">06</span>Firmware OTA</button>
+  <button class="tab-btn" data-tab="tab-led" id="nav-tab-led" onclick="switchTab('tab-led',this)"><span class="idx">07</span>LED &amp; Button</button>
 </nav>
 
 <div id="ota-global-bar" class="ota-global-bar" style="display:none;">
@@ -70,6 +71,13 @@
       <div class="kv-grid" style="margin-top:12px;">
         <div class="kv-box"><div class="kv-label">Firmware</div><div class="kv-value" id="ov-fw-ver">v--</div></div>
         <div class="kv-box"><div class="kv-label">Partition</div><div class="kv-value" id="ov-fw-part">--</div></div>
+      </div>
+      <div class="ov-item clickable" style="margin-top:10px;" onclick="switchTabDirect('tab-led')">
+        <span style="color:var(--muted);">Status LED</span>
+        <span style="display:inline-flex;align-items:center;gap:7px;">
+          <span class="led-dot" id="ov-led-dot"></span>
+          <strong id="ov-led-text">--</strong>
+        </span>
       </div>
     </div>
 
@@ -221,7 +229,7 @@
   <div class="card">
     <h2><span><span class="num">01</span>External Client Pairing (WebSockets / MQTT / REST)</span><span class="tag tag-muted" id="pair-status-badge">Unpaired</span></h2>
     <div class="alert" id="alert-pair"></div>
-    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:12px;">Hold the physical <strong>BOOT</strong> button on the ESP32 for 3 seconds (or click below) to open a 60-second <strong>Push-Button Pairing &amp; Network Broadcast</strong> window. External clients on the LAN or MQTT broker automatically discover BrewLink, pair without needing a code, and receive a unique <code>&lt;name&gt;-&lt;suffix&gt;</code> identity.</p>
+    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:12px;">Hold the configured physical button (default <strong>BOOT / GPIO 0</strong>, configurable in <strong>LED &amp; Button</strong>) for 3 seconds — or click below — to open a 60-second <strong>Push-Button Pairing &amp; Network Broadcast</strong> window. External clients on the LAN or MQTT broker automatically discover BrewLink, pair without needing a code, and receive a unique <code>&lt;name&gt;-&lt;suffix&gt;</code> identity.</p>
     <div id="pair-pin-box" style="display:none;padding:14px 16px;background:var(--accent-soft);border:1px solid rgba(56,189,248,0.45);border-radius:10px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
         <div class="mono" style="font-weight:700;color:var(--accent-bright);font-size:0.86rem;">BROADCASTING PAIRING MODE (UDP :53540 &amp; MQTT)</div>
@@ -576,6 +584,174 @@
       <div style="margin-top:12px;">
         <button class="btn btn-success" id="btn-ota-upload" onclick="uploadVerifiedFirmware()" disabled>Flash Verified Firmware</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 7: STATUS LED -->
+<div id="tab-led" class="panel">
+  <div class="card">
+    <h2><span><span class="num">01</span>Live Status LED &amp; Hardware Test</span><span class="tag tag-blue" id="led-live-state-badge">--</span></h2>
+    <div class="alert" id="alert-led"></div>
+    <div class="led-status-bar">
+      <div class="led-orb" id="led-live-orb"></div>
+      <div style="flex:1;min-width:180px;">
+        <div class="mono" style="font-size:0.95rem;font-weight:700;" id="led-live-state-text">Loading...</div>
+        <div class="mono" style="font-size:0.76rem;color:var(--muted);" id="led-live-mode-summary">Mode: --</div>
+      </div>
+      <div class="led-test-group">
+        <button class="btn btn-sm" onclick="testLedIdentify()">Test / Identify (R&rarr;G&rarr;B&rarr;W)</button>
+        <button class="btn btn-sm btn-secondary" onclick="testLedColor(255,0,0)" title="Preview Red for 3s">R</button>
+        <button class="btn btn-sm btn-secondary" onclick="testLedColor(0,255,0)" title="Preview Green for 3s">G</button>
+        <button class="btn btn-sm btn-secondary" onclick="testLedColor(0,0,255)" title="Preview Blue for 3s">B</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">02</span>Hardware Mode &amp; GPIO Pin Mapping</span></h2>
+    <p style="font-size:0.83rem;color:var(--muted);margin-bottom:12px;">Choose between the board's built-in single-color LED, an external 4-pin discrete RGB LED (PWM), or a single-wire WS2812/NeoPixel RGB LED. Settings apply live without rebooting and persist in NVS.</p>
+
+    <div class="led-preset-row">
+      <span class="mono" style="font-size:0.74rem;color:var(--muted);">PRESETS:</span>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyLedPreset('huzzah32')">HUZZAH32 Onboard (GPIO 13)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyLedPreset('devkitc')">DevKitC Onboard (GPIO 2)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyLedPreset('rgb_pwm')">External 4-Pin RGB (25/26/27)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyLedPreset('ws2812')">External WS2812 (GPIO 14)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyLedPreset('disabled')">Disabled</button>
+    </div>
+
+    <div class="grid2" style="margin-top:12px;">
+      <div class="form-group">
+        <label for="led-mode">LED Output Mode</label>
+        <select id="led-mode" onchange="applyLedFormVisibility()">
+          <option value="onboard">Onboard Single-Color LED (LEDC PWM)</option>
+          <option value="rgb_pwm">External Discrete 4-Pin RGB LED (3-ch PWM)</option>
+          <option value="ws2812">External Addressable WS2812 / NeoPixel (RMT)</option>
+          <option value="disabled">Disabled (LED Off, Pins Released)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="led-brightness">Brightness: <strong class="mono" id="led-brightness-val">60%</strong></label>
+        <input type="range" id="led-brightness" min="0" max="100" value="60" oninput="document.getElementById('led-brightness-val').textContent=this.value+'%'">
+      </div>
+    </div>
+
+    <div id="led-sec-onboard" class="grid2">
+      <div class="form-group">
+        <label for="led-pin-onboard">Onboard LED GPIO</label>
+        <select id="led-pin-onboard"></select>
+      </div>
+      <div class="form-group">
+        <label for="led-onboard-polarity">Onboard Polarity</label>
+        <select id="led-onboard-polarity">
+          <option value="0">Active-High (HUZZAH32 / Standard)</option>
+          <option value="1">Active-Low (Inverted)</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="led-sec-rgb-pwm" style="display:none;">
+      <div class="grid3">
+        <div class="form-group">
+          <label for="led-pin-r">Red Channel GPIO</label>
+          <select id="led-pin-r"></select>
+        </div>
+        <div class="form-group">
+          <label for="led-pin-g">Green Channel GPIO</label>
+          <select id="led-pin-g"></select>
+        </div>
+        <div class="form-group">
+          <label for="led-pin-b">Blue Channel GPIO</label>
+          <select id="led-pin-b"></select>
+        </div>
+      </div>
+      <div class="form-group" style="max-width:340px;">
+        <label for="led-rgb-polarity">RGB LED Wiring Type</label>
+        <select id="led-rgb-polarity">
+          <option value="0">Common Cathode (GND shared, Active-High)</option>
+          <option value="1">Common Anode (3.3V shared, Active-Low)</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="led-sec-ws2812" class="grid2" style="display:none;">
+      <div class="form-group">
+        <label for="led-pin-ws2812">WS2812 / NeoPixel Data GPIO</label>
+        <select id="led-pin-ws2812"></select>
+      </div>
+      <div class="form-group">
+        <label for="led-color-order">Pixel Color Order</label>
+        <select id="led-color-order">
+          <option value="grb">GRB (WS2812B / SK6812 Standard)</option>
+          <option value="rgb">RGB (PL9823 / APA106 / Clones)</option>
+        </select>
+      </div>
+    </div>
+
+    <p style="font-size:0.75rem;color:var(--muted);margin-bottom:12px;">Safe ESP32 output GPIOs only (excludes GPIO 0 BOOT, 1/3 UART0, 6&ndash;11 internal flash, and 34&ndash;39 input-only). Avoid pulling strapping pins (2, 5, 12, 15) with external resistors that alter boot state.</p>
+    <button class="btn" id="btn-save-led" onclick="saveLedConfig()">Save &amp; Apply LED Config</button>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">03</span>Physical Pairing / Setup Button GPIO</span><span class="tag tag-muted" id="btn-live-badge">--</span></h2>
+    <div class="alert" id="alert-btn"></div>
+    <p style="font-size:0.83rem;color:var(--muted);margin-bottom:12px;">Holding this button for 3 seconds activates the 60s client pairing broadcast, 120s OTA unlock, and setup SoftAP. For an external enclosure button, use a non-strapping pin like <strong>GPIO 32</strong> or <strong>GPIO 33</strong> (switch to GND) instead of <code>GPIO 0</code>.</p>
+
+    <div class="led-preset-row">
+      <span class="mono" style="font-size:0.74rem;color:var(--muted);">PRESETS:</span>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('ext32')">External Button (GPIO 32)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('ext33')">External Button (GPIO 33)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('ext34')">Input-Only (GPIO 34 + ext pull-up)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('boot0')">Onboard BOOT (GPIO 0)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('disabled')">Disabled</button>
+    </div>
+
+    <div class="grid3" style="margin-top:12px;">
+      <div class="form-group">
+        <label for="btn-pin">Button GPIO</label>
+        <select id="btn-pin" onchange="updateButtonPullHint()"></select>
+      </div>
+      <div class="form-group">
+        <label for="btn-polarity">Button Wiring / Polarity</label>
+        <select id="btn-polarity">
+          <option value="1">Active-Low (Switch to GND)</option>
+          <option value="0">Active-High (Switch to 3.3V)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="btn-pull">Pull Resistor</label>
+        <select id="btn-pull">
+          <option value="1">Internal Pull-Up / Pull-Down</option>
+          <option value="0">External Pull Resistor</option>
+        </select>
+      </div>
+    </div>
+
+    <p id="btn-pull-note" style="font-size:0.75rem;color:var(--muted);margin-bottom:12px;">Internal pull-up/pull-down is supported on GPIO 0&ndash;33. Input-only pins (GPIO 34, 35, 36, 39) require an external 10 k&Omega; pull resistor.</p>
+    <button class="btn" id="btn-save-button" onclick="saveButtonConfig()">Save &amp; Apply Button Config</button>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">04</span>Device State Color &amp; Blink Legend (Priority Order)</span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Priority</th><th>Device State</th><th>RGB LED Color &amp; Pattern</th><th>Onboard Single-Color Pattern</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">01</td><td><strong>Critical Error</strong> (OTA / Boiler fault)</td><td><span class="led-swatch" style="background:#ef4444;"></span>Red &mdash; Fast triple-blink</td><td>Fast triple-blink + pause</td></tr>
+          <tr><td class="mono">02</td><td><strong>Firmware OTA Update</strong></td><td><span class="led-swatch" style="background:#c800ff;"></span>Magenta &mdash; Rapid flash (solid on reboot)</td><td>Rapid flicker (solid on reboot)</td></tr>
+          <tr><td class="mono">03</td><td><strong>BOOT Button Held (&lt;3s)</strong></td><td><span class="led-swatch" style="background:#f8fafc;"></span>White &mdash; Brightening ramp</td><td>Brightening ramp pulse</td></tr>
+          <tr><td class="mono">04</td><td><strong>Client Pairing / OTA Unlock</strong></td><td><span class="led-swatch" style="background:#00dcff;"></span>Cyan &mdash; Rhythmic pulse</td><td>Double-blink every 1.0 s</td></tr>
+          <tr><td class="mono">05</td><td><strong>Bluetooth Scanning / Connecting</strong></td><td><span class="led-swatch" style="background:#005aff;"></span>Blue &mdash; Fast blink</td><td>Fast blink (250 ms)</td></tr>
+          <tr><td class="mono">06</td><td><strong>Equipment Prompt Required</strong></td><td><span class="led-swatch" style="background:#f59e0b;"></span>Amber &mdash; Attention pulse</td><td>Medium pulse (500 ms)</td></tr>
+          <tr><td class="mono">07</td><td><strong>Wi-Fi Setup SoftAP Mode</strong></td><td><span class="led-swatch" style="background:#facc15;"></span>Yellow &mdash; Slow breathe</td><td>Slow blink (1.0 s)</td></tr>
+          <tr><td class="mono">08</td><td><strong>Wi-Fi Connecting / Reconnecting</strong></td><td><span class="led-swatch" style="background:#fb923c;"></span>Warm Yellow &mdash; Medium blink</td><td>Medium blink (400 ms)</td></tr>
+          <tr><td class="mono">09</td><td><strong>MQTT Broker Disconnected</strong></td><td><span class="led-swatch" style="background:#f97316;"></span>Orange &mdash; Slow single-blip</td><td>Slow blip every 2.0 s</td></tr>
+          <tr><td class="mono">10</td><td><strong>Connected &amp; BLE Equipment Active</strong></td><td><span class="led-swatch" style="background:#10b981;"></span>Green &mdash; Solid (breathes while heating)</td><td>Solid ON (breathes while heating)</td></tr>
+          <tr><td class="mono">11</td><td><strong>Connected Wi-Fi (Idle / No BLE)</strong></td><td><span class="led-swatch" style="background:#0ea5e9;"></span>Teal / Soft Blue &mdash; Calm breathe</td><td>Heartbeat blip every 3.0 s</td></tr>
+          <tr><td class="mono">12</td><td><strong>Booting</strong></td><td><span class="led-swatch" style="background:#cbd5e1;"></span>White &mdash; Gentle breathe</td><td>Gentle breathe</td></tr>
+        </tbody>
+      </table>
     </div>
   </div>
 </div>

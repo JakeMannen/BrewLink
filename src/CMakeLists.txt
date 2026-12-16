@@ -10,6 +10,7 @@ idf_component_register(
         "mqtt_manager.c"
         "ble_manager.c"
         "ota_manager.c"
+        "led_manager.c"
         "web_server.c"
     INCLUDE_DIRS 
         "."

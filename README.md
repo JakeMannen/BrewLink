@@ -56,8 +56,9 @@ flowchart LR
 * **Zero-Friction Setup & Pairing**:
   * **Captive Portal**: Boots into a Wi-Fi setup Access Point (`BrewLink-Setup`) to configure local Wi-Fi and MQTT credentials without external tools.
   * **Embedded Web Dashboard**: Self-contained web interface to monitor sessions, view live RSSI and connection statuses, and control equipment.
-  * **Push-Button Pairing**: Simple 3-second hold of the physical `BOOT` button activates pairing mode with automatic UDP (`255.255.255.255:53540`) and MQTT discovery beacons.
+  * **Push-Button Pairing**: Simple 3-second hold of the configured physical button (default `BOOT` / GPIO 0; configurable to external pins like GPIO 32/33 in the Web UI) activates pairing mode with automatic UDP (`255.255.255.255:53540`) and MQTT discovery beacons.
   * **Secure Authentication**: HMAC-SHA256 and token-based API authentication for external clients.
+* **Configurable Status LED & Button GPIO**: Visualizes gateway, network, Bluetooth, pairing, brewing prompt, OTA, and error states via the onboard single-color LED (default GPIO 13 on HUZZAH32), an external 4-pin RGB LED (LEDC PWM, common cathode/anode), or a single-wire WS2812/NeoPixel LED (RMT), alongside a configurable pairing/setup button GPIO — all editable live in the Web UI (`07 LED & Button`) and persisted in NVS.
 
 ---
 
@@ -65,7 +66,43 @@ flowchart LR
 
 BrewLink leverages the ESP32 dual-core Xtensa processor via FreeRTOS:
 * **Core 0 (Protocol Stacks)**: NimBLE Central host, BLE command pacing worker (150 ms inter-command delay enforcer), Wi-Fi driver, LwIP, and MQTT client network tasks.
-* **Core 1 (Application & Relay)**: Non-blocking telemetry queue consumer, per-equipment state parsing, command dispatching, HTTP web server, and client authentication.
+* **Core 1 (Application & Relay)**: Non-blocking telemetry queue consumer, per-equipment state parsing, command dispatching, status LED driver, and client authentication.
+
+---
+
+## Status LED Indicators
+
+BrewLink supports four runtime-selectable LED output modes configured in the Web UI (**07 LED & Button**) or via `POST /api/led` and persisted in NVS:
+
+* **Onboard Single-Color LED (Default)**: 1-channel LEDC PWM on **GPIO 13** (Adafruit HUZZAH32 Feather; preset available for ESP32-DevKitC **GPIO 2**), configurable polarity (`active-high` / `active-low`) and brightness (`0–100%`).
+* **External Discrete 4-Pin RGB LED**: 3-channel LEDC PWM (default **R=25, G=26, B=27**), supporting both Common Cathode and Common Anode wiring.
+* **External Addressable WS2812 / NeoPixel**: Single-wire RMT TX (default **GPIO 14**), supporting `GRB` and `RGB` byte orders.
+* **Disabled**: LED off with all LED GPIOs released.
+
+States are evaluated strictly in priority order (highest active condition takes precedence):
+
+| Priority | Device State | Trigger Condition | RGB LED Color & Pattern | Onboard Single-Color Pattern |
+|---:|---|---|---|---|
+| 1 | **Critical Error** | OTA error or connected boiler hardware fault (`error_code != 0`) | **Red** — fast triple-blink (120 ms × 3, 600 ms pause) | Fast triple-blink + 600 ms pause |
+| 2 | **Firmware OTA Update** | Downloading, uploading, verifying, or rebooting into new firmware | **Magenta** — rapid flash (100 ms on/off); solid bright on reboot | Rapid flicker (100 ms on/off); solid on reboot |
+| 3 | **BOOT Button Held** | Physical `BOOT` button (GPIO 0) held during 3 s activation countdown | **White** — fast brightening ramp | Fast brightening ramp pulse |
+| 4 | **Client Pairing / OTA Unlock** | 60 s external client pairing broadcast or 120 s OTA unlock window open | **Cyan** — rhythmic pulse (300 ms on / 300 ms off) | Double-blink every 1.0 s |
+| 5 | **Bluetooth Scanning / Connecting** | Active BLE discovery scan or connecting to a peripheral | **Blue** — fast blink (250 ms on / 250 ms off) | Fast blink (250 ms on / 250 ms off) |
+| 6 | **Equipment Prompt Required** | Connected equipment awaiting brewer confirmation (e.g., mash-in, sparge, hop addition) | **Amber** — attention pulse (1.0 s cycle) | Medium pulse (500 ms on / 500 ms off) |
+| 7 | **Wi-Fi Setup SoftAP** | `BrewLink-Setup` SoftAP active while Wi-Fi STA is disconnected | **Yellow** — slow breathe (2.0 s cycle) | Slow blink (1.0 s on / 1.0 s off) |
+| 8 | **Wi-Fi Connecting** | Wi-Fi STA configured and connecting or reconnecting | **Warm Yellow** — medium blink (400 ms on / 400 ms off) | Medium blink (400 ms on / 400 ms off) |
+| 9 | **MQTT Broker Offline** | Wi-Fi connected and MQTT URI configured, but broker disconnected | **Orange** — slow single-blip (200 ms on / 1.8 s off) | Slow blip every 2.0 s |
+| 10 | **Connected (BLE Active)** | Wi-Fi connected and ≥ 1 BLE equipment connected | **Green** — solid (gentle slow breathe while actively heating/mashing) | Solid ON (gentle breathe while heating) |
+| 11 | **Connected Wi-Fi (Idle)** | Wi-Fi connected and healthy, awaiting BLE equipment | **Teal / Soft Blue** — calm slow breathe (3.0 s cycle) | Heartbeat blip (120 ms ON every 3.0 s) |
+| 12 | **Booting** | Gateway initializing during startup | **White** — gentle breathe (1.6 s cycle) | Gentle breathe |
+
+**Transient Event Overlays** (temporary override over normal states):
+* **Identify / Wiring Test** (`POST /api/led/test`): Cycles **Red → Green → Blue → White** over 4 s (or 5 rapid pulses on onboard LED).
+* **Pairing / BLE Connect Success**: Bright **Green** confirmation flashes (1.5 s) when an external client pairs or BLE equipment connects.
+* **Command / Auth Error Flash**: Bright **Red** triple flash (1.2 s) when an outbound command sequence fails.
+
+### Configurable Physical Button (`GET/POST /api/button`)
+The 3-second hold pairing/OTA-unlock/SoftAP button defaults to **GPIO 0** (`BOOT` on DevKitC) and can be remapped live in **07 LED & Button** (or `POST /api/button`) without rebooting. For external enclosure buttons, **GPIO 32** or **GPIO 33** wired to GND (Active-Low with internal pull-up) is recommended to avoid boot-strapping or USB auto-flash conflicts. Input-only pins (**GPIO 34, 35, 36, 39**) are also supported with an external 10 kΩ pull resistor. Pin collisions between the button and active LED channels are automatically rejected.
 
 ---
 

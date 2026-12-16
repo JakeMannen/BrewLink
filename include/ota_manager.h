@@ -272,6 +272,11 @@ const char *ota_manager_get_running_partition(void);
 esp_err_t ota_manager_get_status(ota_status_t *out_status);
 
 /**
+ * @brief Return the current OTA lifecycle state enum without copying the full status struct.
+ */
+ota_state_t ota_manager_get_state(void);
+
+/**
  * @brief Query GitHub Releases over HTTPS (using mbedTLS cert bundle) and cache latest release info.
  * @param releases_url Must be NULL (uses BREWLINK_GITHUB_RELEASES_API_URL) or an allowlisted GitHub API URL.
  */
