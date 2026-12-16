@@ -22,6 +22,7 @@
 #include "mqtt_manager.h"
 #include "ble_manager.h"
 #include "ota_manager.h"
+#include "led_manager.h"
 #include "grainfather_g30.h"
 #include "g30_controller.h"
 #include "web_page.h"
@@ -516,6 +517,19 @@ static esp_err_t api_status_get_handler(httpd_req_t *req) {
     cJSON_AddNumberToObject(sys, "min_free_heap", esp_get_minimum_free_heap_size());
     cJSON_AddStringToObject(sys, "firmware_version", ota_manager_get_current_version());
     cJSON_AddStringToObject(sys, "running_partition", ota_manager_get_running_partition());
+
+    // Status LED summary
+    led_status_snapshot_t led_snap;
+    if (led_manager_get_status(&led_snap) == ESP_OK) {
+        cJSON *led = cJSON_AddObjectToObject(root, "led");
+        cJSON_AddStringToObject(led, "mode", led_mode_to_str((led_mode_t)led_snap.config.mode));
+        cJSON_AddStringToObject(led, "state", led_state_to_str(led_snap.state));
+        cJSON_AddNumberToObject(led, "brightness_pct", led_snap.config.brightness_pct);
+        cJSON *rgb = cJSON_AddArrayToObject(led, "rgb");
+        cJSON_AddItemToArray(rgb, cJSON_CreateNumber(led_snap.logical_rgb.r));
+        cJSON_AddItemToArray(rgb, cJSON_CreateNumber(led_snap.logical_rgb.g));
+        cJSON_AddItemToArray(rgb, cJSON_CreateNumber(led_snap.logical_rgb.b));
+    }
 
     char *json_str = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -1444,6 +1458,217 @@ static esp_err_t api_mqtt_post_handler(httpd_req_t *req) {
     return httpd_resp_send(req, "{\"status\":\"ok\",\"message\":\"MQTT settings updated\"}", HTTPD_RESP_USE_STRLEN);
 }
 
+// -----------------------------------------------------------------------------
+// Status LED Configuration & Test REST Endpoints (/api/led*)
+// -----------------------------------------------------------------------------
+
+static esp_err_t send_json_response(httpd_req_t *req, const char *http_status, cJSON *root);
+
+static cJSON *serialize_led_status_json(const led_status_snapshot_t *snap, const char *status_str) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return NULL;
+    if (status_str) {
+        cJSON_AddStringToObject(root, "status", status_str);
+    }
+    cJSON_AddStringToObject(root, "mode", led_mode_to_str((led_mode_t)snap->config.mode));
+    cJSON_AddNumberToObject(root, "pin_onboard", snap->config.pin_onboard);
+    cJSON_AddNumberToObject(root, "pin_r", snap->config.pin_r);
+    cJSON_AddNumberToObject(root, "pin_g", snap->config.pin_g);
+    cJSON_AddNumberToObject(root, "pin_b", snap->config.pin_b);
+    cJSON_AddNumberToObject(root, "pin_ws2812", snap->config.pin_ws2812);
+    cJSON_AddBoolToObject(root, "active_low", snap->config.active_low);
+    cJSON_AddStringToObject(root, "color_order", led_color_order_to_str((led_color_order_t)snap->config.color_order));
+    cJSON_AddNumberToObject(root, "brightness_pct", snap->config.brightness_pct);
+    cJSON_AddStringToObject(root, "state", led_state_to_str(snap->state));
+
+    cJSON *rgb = cJSON_AddArrayToObject(root, "rgb");
+    cJSON_AddItemToArray(rgb, cJSON_CreateNumber(snap->logical_rgb.r));
+    cJSON_AddItemToArray(rgb, cJSON_CreateNumber(snap->logical_rgb.g));
+    cJSON_AddItemToArray(rgb, cJSON_CreateNumber(snap->logical_rgb.b));
+
+    size_t gpio_cnt = 0;
+    const int8_t *safe_gpios = led_get_safe_gpios(&gpio_cnt);
+    cJSON *gpios = cJSON_AddArrayToObject(root, "safe_gpios");
+    for (size_t i = 0; i < gpio_cnt; i++) {
+        cJSON_AddItemToArray(gpios, cJSON_CreateNumber(safe_gpios[i]));
+    }
+    return root;
+}
+
+// GET /api/led - Current status LED configuration, live state, and safe GPIOs
+static esp_err_t api_led_get_handler(httpd_req_t *req) {
+    led_status_snapshot_t snap;
+    if (led_manager_get_status(&snap) != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    cJSON *root = serialize_led_status_json(&snap, "ok");
+    return send_json_response(req, "200 OK", root);
+}
+
+// POST /api/led - Validate, persist to NVS, and hot-apply status LED settings
+static esp_err_t api_led_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
+
+    char buf[512];
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 8)) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Invalid request body");
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root == NULL) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Invalid JSON");
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    led_config_t cfg;
+    config_store_get_led(&cfg);
+
+    cJSON *mode_item = cJSON_GetObjectItem(root, "mode");
+    if (mode_item != NULL) {
+        if (cJSON_IsString(mode_item) && mode_item->valuestring != NULL) {
+            led_mode_t parsed = LED_MODE_ONBOARD;
+            if (!led_mode_from_str(mode_item->valuestring, &parsed)) {
+                cJSON_Delete(root);
+                cJSON *err = cJSON_CreateObject();
+                cJSON_AddStringToObject(err, "status", "error");
+                cJSON_AddStringToObject(err, "error", "Unknown LED mode (expected disabled, onboard, rgb_pwm, or ws2812)");
+                return send_json_response(req, "400 Bad Request", err);
+            }
+            cfg.mode = (uint8_t)parsed;
+        } else if (cJSON_IsNumber(mode_item)) {
+            cfg.mode = (uint8_t)mode_item->valueint;
+        }
+    }
+
+    cJSON *it = NULL;
+    if ((it = cJSON_GetObjectItem(root, "pin_onboard")) != NULL && cJSON_IsNumber(it)) cfg.pin_onboard = (int8_t)it->valueint;
+    if ((it = cJSON_GetObjectItem(root, "pin_r"))       != NULL && cJSON_IsNumber(it)) cfg.pin_r       = (int8_t)it->valueint;
+    if ((it = cJSON_GetObjectItem(root, "pin_g"))       != NULL && cJSON_IsNumber(it)) cfg.pin_g       = (int8_t)it->valueint;
+    if ((it = cJSON_GetObjectItem(root, "pin_b"))       != NULL && cJSON_IsNumber(it)) cfg.pin_b       = (int8_t)it->valueint;
+    if ((it = cJSON_GetObjectItem(root, "pin_ws2812"))  != NULL && cJSON_IsNumber(it)) cfg.pin_ws2812  = (int8_t)it->valueint;
+    if ((it = cJSON_GetObjectItem(root, "active_low"))  != NULL && cJSON_IsBool(it))   cfg.active_low  = cJSON_IsTrue(it);
+    if ((it = cJSON_GetObjectItem(root, "brightness_pct")) != NULL && cJSON_IsNumber(it)) {
+        int b = it->valueint;
+        if (b < 0 || b > 100) {
+            cJSON_Delete(root);
+            cJSON *err = cJSON_CreateObject();
+            cJSON_AddStringToObject(err, "status", "error");
+            cJSON_AddStringToObject(err, "error", "brightness_pct must be between 0 and 100");
+            return send_json_response(req, "400 Bad Request", err);
+        }
+        cfg.brightness_pct = (uint8_t)b;
+    }
+    if ((it = cJSON_GetObjectItem(root, "color_order")) != NULL) {
+        if (cJSON_IsString(it) && it->valuestring != NULL) {
+            if (strcmp(it->valuestring, "rgb") == 0 || strcmp(it->valuestring, "RGB") == 0) {
+                cfg.color_order = LED_COLOR_ORDER_RGB;
+            } else if (strcmp(it->valuestring, "grb") == 0 || strcmp(it->valuestring, "GRB") == 0) {
+                cfg.color_order = LED_COLOR_ORDER_GRB;
+            } else {
+                cJSON_Delete(root);
+                cJSON *err = cJSON_CreateObject();
+                cJSON_AddStringToObject(err, "status", "error");
+                cJSON_AddStringToObject(err, "error", "color_order must be 'grb' or 'rgb'");
+                return send_json_response(req, "400 Bad Request", err);
+            }
+        } else if (cJSON_IsNumber(it)) {
+            cfg.color_order = (uint8_t)it->valueint;
+        }
+    }
+    cJSON_Delete(root);
+
+    char val_err[96] = {0};
+    if (led_validate_config(&cfg, val_err, sizeof(val_err)) != ESP_OK) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", val_err[0] ? val_err : "Invalid LED configuration");
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    esp_err_t save_err = config_store_save_led(&cfg);
+    if (save_err != ESP_OK) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Failed to save LED configuration to NVS");
+        return send_json_response(req, "500 Internal Server Error", err);
+    }
+
+    esp_err_t apply_err = led_manager_apply_config(&cfg);
+    if (apply_err != ESP_OK) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Saved to NVS, but failed to apply LED config");
+        return send_json_response(req, "500 Internal Server Error", err);
+    }
+
+    led_status_snapshot_t snap;
+    led_manager_get_status(&snap);
+    cJSON *resp = serialize_led_status_json(&snap, "ok");
+    if (resp) {
+        cJSON_AddStringToObject(resp, "message", "LED settings saved and applied");
+    }
+    return send_json_response(req, "200 OK", resp);
+}
+
+// POST /api/led/test - Run R->G->B->W identify sequence or temporary manual color preview
+static esp_err_t api_led_test_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
+
+    bool custom_rgb = false;
+    led_rgb_t rgb = {255, 255, 255};
+    uint32_t duration_ms = 3000U;
+
+    if (req->content_len > 0 && req->content_len < 256) {
+        char buf[256];
+        int ret = recv_req_body_all(req, buf, sizeof(buf));
+        if (ret > 0 && safe_json_nesting_ok(buf, 6)) {
+            cJSON *root = cJSON_Parse(buf);
+            if (root != NULL) {
+                cJSON *r = cJSON_GetObjectItem(root, "r");
+                cJSON *g = cJSON_GetObjectItem(root, "g");
+                cJSON *b = cJSON_GetObjectItem(root, "b");
+                cJSON *d = cJSON_GetObjectItem(root, "duration_ms");
+                if (cJSON_IsNumber(r) && cJSON_IsNumber(g) && cJSON_IsNumber(b)) {
+                    int rv = r->valueint, gv = g->valueint, bv = b->valueint;
+                    rgb.r = (uint8_t)(rv < 0 ? 0 : (rv > 255 ? 255 : rv));
+                    rgb.g = (uint8_t)(gv < 0 ? 0 : (gv > 255 ? 255 : gv));
+                    rgb.b = (uint8_t)(bv < 0 ? 0 : (bv > 255 ? 255 : bv));
+                    custom_rgb = true;
+                }
+                if (cJSON_IsNumber(d) && d->valueint > 0) {
+                    duration_ms = (uint32_t)d->valueint;
+                }
+                cJSON_Delete(root);
+            }
+        }
+    }
+
+    esp_err_t err = custom_rgb
+        ? led_manager_start_preview(rgb, duration_ms)
+        : led_manager_trigger_overlay(LED_OVERLAY_IDENTIFY);
+
+    cJSON *resp = cJSON_CreateObject();
+    if (err == ESP_OK) {
+        cJSON_AddStringToObject(resp, "status", "ok");
+        cJSON_AddStringToObject(resp, "message", custom_rgb ? "LED color preview active" : "LED identify sequence (R->G->B->W) started");
+        return send_json_response(req, "200 OK", resp);
+    }
+    cJSON_AddStringToObject(resp, "status", "error");
+    cJSON_AddStringToObject(resp, "error", "Failed to start LED test");
+    return send_json_response(req, "500 Internal Server Error", resp);
+}
+
 // GET /api/ble/peers - Paired and connected BLE devices
 static esp_err_t api_ble_peers_get_handler(httpd_req_t *req) {
     ble_peer_device_t live_peers[BLE_MAX_SIMULTANEOUS_CONNECTIONS];
@@ -2120,7 +2345,7 @@ esp_err_t web_server_start(void) {
     config.server_port = WEB_SERVER_PORT;
     config.core_id = NETWORKING_TASK_CORE;
     config.stack_size = WEB_SERVER_STACK_SIZE;
-    config.max_uri_handlers = 44;
+    config.max_uri_handlers = 48;
     config.lru_purge_enable = true;
 
     ESP_LOGI(TAG, "Starting HTTP & WebSocket server on port %d...", config.server_port);
@@ -2171,6 +2396,16 @@ esp_err_t web_server_start(void) {
 
     httpd_uri_t uri_mqtt_post = {.uri = "/api/mqtt", .method = HTTP_POST, .handler = api_mqtt_post_handler};
     httpd_register_uri_handler(s_server, &uri_mqtt_post);
+
+    // Status LED Configuration & Test Endpoints
+    httpd_uri_t uri_led_get = {.uri = "/api/led", .method = HTTP_GET, .handler = api_led_get_handler};
+    httpd_register_uri_handler(s_server, &uri_led_get);
+
+    httpd_uri_t uri_led_post = {.uri = "/api/led", .method = HTTP_POST, .handler = api_led_post_handler};
+    httpd_register_uri_handler(s_server, &uri_led_post);
+
+    httpd_uri_t uri_led_test = {.uri = "/api/led/test", .method = HTTP_POST, .handler = api_led_test_post_handler};
+    httpd_register_uri_handler(s_server, &uri_led_test);
 
     httpd_uri_t uri_ble_peers = {.uri = "/api/ble/peers", .method = HTTP_GET, .handler = api_ble_peers_get_handler};
     httpd_register_uri_handler(s_server, &uri_ble_peers);

@@ -93,6 +93,25 @@ typedef struct {
 #define CMD_DISPATCH_TASK_PRIORITY          5
 
 // =============================================================================
+// Status LED Defaults & Task Allocation (Core 1)
+// =============================================================================
+// Modes: 0 = Disabled, 1 = Onboard Single-Color (LEDC), 2 = External RGB (3-ch LEDC),
+//        3 = External Addressable WS2812/NeoPixel (RMT)
+#define LED_DEFAULT_MODE                    1     // Onboard LED enabled out of the box
+#define LED_DEFAULT_ONBOARD_GPIO            13    // Adafruit HUZZAH32 Feather onboard LED
+#define LED_DEFAULT_RGB_R_GPIO              25    // Safe ESP32 GPIO for discrete RGB Red
+#define LED_DEFAULT_RGB_G_GPIO              26    // Safe ESP32 GPIO for discrete RGB Green
+#define LED_DEFAULT_RGB_B_GPIO              27    // Safe ESP32 GPIO for discrete RGB Blue
+#define LED_DEFAULT_WS2812_GPIO             14    // Safe ESP32 GPIO for WS2812/NeoPixel Data
+#define LED_DEFAULT_ACTIVE_LOW              false // false = Active-High / Common Cathode
+#define LED_DEFAULT_COLOR_ORDER             0     // 0 = GRB (WS2812B standard), 1 = RGB
+#define LED_DEFAULT_BRIGHTNESS_PCT          60    // 0..100%
+
+#define LED_TASK_STACK_SIZE                 4096
+#define LED_TASK_PRIORITY                   3
+#define LED_TASK_TICK_MS                    30    // ~33 Hz smooth animation tick
+
+// =============================================================================
 // Wi-Fi Setup SoftAP & Web Server Configuration
 // =============================================================================
 #define WIFI_AP_SSID_PREFIX                 "BrewLink-Setup"

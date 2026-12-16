@@ -59,6 +59,21 @@ typedef struct {
 } paired_ble_device_t;
 
 /**
+ * @brief Persistent record for status LED hardware mode & pin mapping
+ */
+typedef struct {
+    uint8_t mode;            /**< 0=disabled, 1=onboard, 2=rgb_pwm, 3=ws2812 */
+    int8_t  pin_onboard;     /**< GPIO for single-color onboard LED (default 13) */
+    int8_t  pin_r;           /**< GPIO for discrete RGB Red channel (default 25) */
+    int8_t  pin_g;           /**< GPIO for discrete RGB Green channel (default 26) */
+    int8_t  pin_b;           /**< GPIO for discrete RGB Blue channel (default 27) */
+    int8_t  pin_ws2812;      /**< GPIO for WS2812/NeoPixel data pin (default 14) */
+    bool    active_low;      /**< false=active-high/common-cathode, true=active-low/common-anode */
+    uint8_t color_order;     /**< WS2812 byte order: 0=GRB, 1=RGB */
+    uint8_t brightness_pct;  /**< Global brightness 0..100% */
+} led_config_t;
+
+/**
  * @brief In-memory cached configuration snapshot
  */
 typedef struct {
@@ -78,6 +93,7 @@ typedef struct {
 
     paired_client_t     paired_clients[CONFIG_STORE_MAX_PAIRED_CLIENTS];
     paired_ble_device_t paired_ble[CONFIG_STORE_MAX_PAIRED_BLE];
+    led_config_t        led;
 } brewlink_config_t;
 
 /**
@@ -172,6 +188,36 @@ esp_err_t config_store_remove_paired_ble(const uint8_t addr[6]);
  * @return ESP_OK on success
  */
 esp_err_t config_store_get_paired_ble(paired_ble_device_t out_devices[CONFIG_STORE_MAX_PAIRED_BLE]);
+
+/**
+ * @brief Populate a led_config_t struct with BrewLink compile-time defaults
+ * @param[out] out_led Destination LED config struct
+ */
+void config_store_led_defaults(led_config_t *out_led);
+
+/**
+ * @brief Persist status LED configuration to NVS and update in-memory cache
+ * @param[in] led_cfg Validated LED configuration to store
+ * @return ESP_OK on success, or ESP error code.
+ */
+esp_err_t config_store_save_led(const led_config_t *led_cfg);
+
+/**
+ * @brief Retrieve thread-safe copy of the persisted status LED configuration
+ * @param[out] out_led Destination LED config struct
+ * @return ESP_OK on success, or ESP error code.
+ */
+esp_err_t config_store_get_led(led_config_t *out_led);
+
+/**
+ * @brief Lightweight lock-safe check whether Wi-Fi STA SSID is configured
+ */
+bool config_store_is_wifi_configured(void);
+
+/**
+ * @brief Lightweight lock-safe check whether an MQTT broker URI is configured
+ */
+bool config_store_is_mqtt_configured(void);
 
 #ifdef __cplusplus
 }

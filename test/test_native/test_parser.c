@@ -18,6 +18,8 @@
 #include "../../src/wifi_manager.c"
 #include "ota_manager.h"
 #include "../../src/ota_manager.c"
+#include "led_manager.h"
+#include "../../src/led_manager.c"
 
 void setUp(void) {
     // Set up before each test
@@ -1853,6 +1855,213 @@ void test_equipment_manager_boil_temp_dispatch_and_telemetry(void) {
 // =============================================================================
 // Test Runner Entrypoint
 // =============================================================================
+// Status LED Configuration, GPIO Safety, State Priority & Render Tests
+// =============================================================================
+void test_led_defaults_and_mode_string_conversion(void) {
+    TEST_ASSERT_EQUAL_UINT8(LED_MODE_ONBOARD, LED_DEFAULT_MODE);
+    TEST_ASSERT_EQUAL_INT8(13, LED_DEFAULT_ONBOARD_GPIO);
+    TEST_ASSERT_EQUAL_UINT8(60, LED_DEFAULT_BRIGHTNESS_PCT);
+
+    led_mode_t m = LED_MODE_DISABLED;
+    TEST_ASSERT_TRUE(led_mode_from_str("disabled", &m));
+    TEST_ASSERT_EQUAL_INT(LED_MODE_DISABLED, m);
+    TEST_ASSERT_TRUE(led_mode_from_str("onboard", &m));
+    TEST_ASSERT_EQUAL_INT(LED_MODE_ONBOARD, m);
+    TEST_ASSERT_TRUE(led_mode_from_str("rgb_pwm", &m));
+    TEST_ASSERT_EQUAL_INT(LED_MODE_RGB_PWM, m);
+    TEST_ASSERT_TRUE(led_mode_from_str("ws2812", &m));
+    TEST_ASSERT_EQUAL_INT(LED_MODE_RGB_WS2812, m);
+    TEST_ASSERT_FALSE(led_mode_from_str("invalid_mode", &m));
+
+    TEST_ASSERT_EQUAL_STRING("onboard", led_mode_to_str(LED_MODE_ONBOARD));
+    TEST_ASSERT_EQUAL_STRING("rgb_pwm", led_mode_to_str(LED_MODE_RGB_PWM));
+    TEST_ASSERT_EQUAL_STRING("ws2812", led_mode_to_str(LED_MODE_RGB_WS2812));
+    TEST_ASSERT_EQUAL_STRING("grb", led_color_order_to_str(LED_COLOR_ORDER_GRB));
+    TEST_ASSERT_EQUAL_STRING("rgb", led_color_order_to_str(LED_COLOR_ORDER_RGB));
+}
+
+void test_led_gpio_safety_and_config_validation(void) {
+    // Safe ESP32 output pins must pass
+    TEST_ASSERT_TRUE(led_validate_gpio(2));
+    TEST_ASSERT_TRUE(led_validate_gpio(13));
+    TEST_ASSERT_TRUE(led_validate_gpio(14));
+    TEST_ASSERT_TRUE(led_validate_gpio(25));
+    TEST_ASSERT_TRUE(led_validate_gpio(26));
+    TEST_ASSERT_TRUE(led_validate_gpio(27));
+    TEST_ASSERT_TRUE(led_validate_gpio(33));
+
+    // Unsafe / reserved pins must be rejected
+    TEST_ASSERT_FALSE(led_validate_gpio(-1));
+    TEST_ASSERT_FALSE(led_validate_gpio(0));   // BOOT button
+    TEST_ASSERT_FALSE(led_validate_gpio(1));   // UART0 TX
+    TEST_ASSERT_FALSE(led_validate_gpio(3));   // UART0 RX
+    for (int8_t flash_pin = 6; flash_pin <= 11; flash_pin++) {
+        TEST_ASSERT_FALSE(led_validate_gpio(flash_pin));
+    }
+    for (int8_t in_only = 34; in_only <= 39; in_only++) {
+        TEST_ASSERT_FALSE(led_validate_gpio(in_only));
+    }
+    TEST_ASSERT_FALSE(led_validate_gpio(40));
+
+    char err[96] = {0};
+    led_config_t cfg = {
+        .mode = LED_MODE_ONBOARD,
+        .pin_onboard = 13,
+        .pin_r = 25,
+        .pin_g = 26,
+        .pin_b = 27,
+        .pin_ws2812 = 14,
+        .active_low = false,
+        .color_order = LED_COLOR_ORDER_GRB,
+        .brightness_pct = 60
+    };
+    TEST_ASSERT_EQUAL_INT(ESP_OK, led_validate_config(&cfg, err, sizeof(err)));
+
+    // Reject unsafe onboard pin
+    cfg.pin_onboard = 6;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, led_validate_config(&cfg, err, sizeof(err)));
+    cfg.pin_onboard = 13;
+
+    // Reject duplicate pins in RGB PWM mode
+    cfg.mode = LED_MODE_RGB_PWM;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, led_validate_config(&cfg, err, sizeof(err)));
+    cfg.pin_g = 25;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, led_validate_config(&cfg, err, sizeof(err)));
+    cfg.pin_g = 26;
+
+    // Reject brightness > 100
+    cfg.brightness_pct = 101;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, led_validate_config(&cfg, err, sizeof(err)));
+    cfg.brightness_pct = 60;
+
+    // WS2812 validation
+    cfg.mode = LED_MODE_RGB_WS2812;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, led_validate_config(&cfg, err, sizeof(err)));
+    cfg.pin_ws2812 = 34;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, led_validate_config(&cfg, err, sizeof(err)));
+}
+
+void test_led_state_priority_resolution(void) {
+    led_system_inputs_t in;
+    memset(&in, 0, sizeof(in));
+
+    // Booting before boot_complete
+    TEST_ASSERT_EQUAL_INT(LED_STATE_BOOTING, led_resolve_state(&in));
+
+    // Connected idle (Wi-Fi STA connected, 0 BLE peers, MQTT not configured)
+    in.boot_complete = true;
+    in.wifi_configured = true;
+    in.wifi_sta_connected = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_CONNECTED_IDLE, led_resolve_state(&in));
+
+    // Connected active (BLE peer connected)
+    in.ble_connected_count = 1;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_CONNECTED_ACTIVE, led_resolve_state(&in));
+
+    // MQTT configured but disconnected overrides connected_active
+    in.mqtt_configured = true;
+    in.mqtt_connected = false;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_MQTT_DEGRADED, led_resolve_state(&in));
+    in.mqtt_connected = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_CONNECTED_ACTIVE, led_resolve_state(&in));
+
+    // Wi-Fi connecting overrides MQTT/connected
+    in.wifi_sta_connected = false;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_WIFI_CONNECTING, led_resolve_state(&in));
+
+    // SoftAP onboarding overrides Wi-Fi connecting
+    in.wifi_ap_active = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_WIFI_SETUP_AP, led_resolve_state(&in));
+
+    // Equipment interaction prompt overrides Wi-Fi setup
+    in.equipment_interaction_req = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_INTERACTION_REQ, led_resolve_state(&in));
+
+    // BLE scanning / connecting overrides interaction prompt
+    in.ble_scanning = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_BLE_PAIRING, led_resolve_state(&in));
+
+    // Client pairing window overrides BLE scanning
+    in.pairing_window_open = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_PAIRING, led_resolve_state(&in));
+
+    // BOOT button hold overrides pairing
+    in.boot_btn_held = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_BOOT_HOLD, led_resolve_state(&in));
+
+    // OTA updating overrides BOOT button hold
+    in.ota_active = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_OTA_UPDATING, led_resolve_state(&in));
+
+    // Critical error overrides everything
+    in.ota_error = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_ERROR, led_resolve_state(&in));
+    in.ota_error = false;
+    in.equipment_error = true;
+    TEST_ASSERT_EQUAL_INT(LED_STATE_ERROR, led_resolve_state(&in));
+}
+
+void test_led_render_polarity_ws2812_and_identify_overlay(void) {
+    // Polarity helper (Common Cathode vs Common Anode)
+    TEST_ASSERT_EQUAL_UINT8(0, led_apply_polarity(0, false));
+    TEST_ASSERT_EQUAL_UINT8(255, led_apply_polarity(255, false));
+    TEST_ASSERT_EQUAL_UINT8(255, led_apply_polarity(0, true));
+    TEST_ASSERT_EQUAL_UINT8(0, led_apply_polarity(255, true));
+    TEST_ASSERT_EQUAL_UINT8(155, led_apply_polarity(100, true));
+
+    // WS2812 byte packing (GRB vs RGB)
+    uint8_t bytes[3] = {0};
+    led_rgb_t sample = {10, 20, 30};
+    led_pack_ws2812_bytes(sample, LED_COLOR_ORDER_GRB, bytes);
+    TEST_ASSERT_EQUAL_UINT8(20, bytes[0]);
+    TEST_ASSERT_EQUAL_UINT8(10, bytes[1]);
+    TEST_ASSERT_EQUAL_UINT8(30, bytes[2]);
+
+    led_pack_ws2812_bytes(sample, LED_COLOR_ORDER_RGB, bytes);
+    TEST_ASSERT_EQUAL_UINT8(10, bytes[0]);
+    TEST_ASSERT_EQUAL_UINT8(20, bytes[1]);
+    TEST_ASSERT_EQUAL_UINT8(30, bytes[2]);
+
+    // Identify overlay steps through R -> G -> B -> W
+    led_rgb_t hw = {0}, logical = {0};
+    led_compute_frame(LED_STATE_CONNECTED_IDLE, LED_OVERLAY_IDENTIFY, (led_rgb_t){0, 0, 0},
+                      false, false, LED_MODE_RGB_PWM, 100, 500, 100, &hw, &logical);
+    TEST_ASSERT_EQUAL_UINT8(255, logical.r);
+    TEST_ASSERT_EQUAL_UINT8(0, logical.g);
+    TEST_ASSERT_EQUAL_UINT8(0, logical.b);
+    TEST_ASSERT_EQUAL_UINT8(255, hw.r);
+
+    led_compute_frame(LED_STATE_CONNECTED_IDLE, LED_OVERLAY_IDENTIFY, (led_rgb_t){0, 0, 0},
+                      false, false, LED_MODE_RGB_PWM, 100, 1500, 1500, &hw, &logical);
+    TEST_ASSERT_EQUAL_UINT8(0, logical.r);
+    TEST_ASSERT_EQUAL_UINT8(255, logical.g);
+    TEST_ASSERT_EQUAL_UINT8(0, logical.b);
+
+    led_compute_frame(LED_STATE_CONNECTED_IDLE, LED_OVERLAY_IDENTIFY, (led_rgb_t){0, 0, 0},
+                      false, false, LED_MODE_RGB_PWM, 100, 2500, 2500, &hw, &logical);
+    TEST_ASSERT_EQUAL_UINT8(0, logical.r);
+    TEST_ASSERT_EQUAL_UINT8(0, logical.g);
+    TEST_ASSERT_EQUAL_UINT8(255, logical.b);
+
+    led_compute_frame(LED_STATE_CONNECTED_IDLE, LED_OVERLAY_IDENTIFY, (led_rgb_t){0, 0, 0},
+                      false, false, LED_MODE_RGB_PWM, 100, 3500, 3500, &hw, &logical);
+    TEST_ASSERT_EQUAL_UINT8(255, logical.r);
+    TEST_ASSERT_EQUAL_UINT8(255, logical.g);
+    TEST_ASSERT_EQUAL_UINT8(255, logical.b);
+
+    // Disabled mode or 0% brightness produces dark output
+    led_compute_frame(LED_STATE_ERROR, LED_OVERLAY_NONE, (led_rgb_t){0, 0, 0},
+                      false, false, LED_MODE_DISABLED, 100, 50, 0, &hw, &logical);
+    TEST_ASSERT_EQUAL_UINT8(0, hw.r);
+    TEST_ASSERT_EQUAL_UINT8(0, hw.g);
+    TEST_ASSERT_EQUAL_UINT8(0, hw.b);
+
+    led_compute_frame(LED_STATE_ERROR, LED_OVERLAY_NONE, (led_rgb_t){0, 0, 0},
+                      false, false, LED_MODE_ONBOARD, 0, 50, 0, &hw, &logical);
+    TEST_ASSERT_EQUAL_UINT8(0, hw.r);
+}
+
+// =============================================================================
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     
@@ -1929,6 +2138,12 @@ int main(int argc, char **argv) {
     RUN_TEST(test_auth_ota_unlock_window_lifecycle);
     RUN_TEST(test_g30_encode_boil_temp_commands);
     RUN_TEST(test_equipment_manager_boil_temp_dispatch_and_telemetry);
+
+    // Status LED Subsystem Tests
+    RUN_TEST(test_led_defaults_and_mode_string_conversion);
+    RUN_TEST(test_led_gpio_safety_and_config_validation);
+    RUN_TEST(test_led_state_priority_resolution);
+    RUN_TEST(test_led_render_polarity_ws2812_and_identify_overlay);
 
     return UNITY_END();
 }

@@ -1647,6 +1647,18 @@ esp_err_t ota_manager_get_status(ota_status_t *out_status) {
     return ESP_OK;
 }
 
+ota_state_t ota_manager_get_state(void) {
+    ota_state_t st = OTA_STATE_IDLE;
+    if (s_ota_mutex != NULL) {
+        ota_lock();
+        st = s_status.state;
+        ota_unlock();
+    } else {
+        st = s_status.state;
+    }
+    return st;
+}
+
 static esp_err_t ota_perform_github_release_check(const char *releases_url,
                                                   ota_release_info_t *out_release,
                                                   bool state_already_checking) {

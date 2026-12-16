@@ -188,6 +188,11 @@ esp_err_t auth_manager_get_ota_unlock_status(bool *out_unlocked, uint32_t *out_r
 bool auth_manager_is_ota_unlocked(void);
 
 /**
+ * @brief Return true while the physical BOOT button (GPIO 0) is currently held down
+ */
+bool auth_manager_is_boot_button_held(void);
+
+/**
  * @brief Override active token and pairing state in memory (used by native unit tests)
  */
 void auth_manager_set_test_credentials(const char *api_token, const char *topic_key, bool paired);

@@ -4,6 +4,7 @@
  */
 
 #include "config_store.h"
+#include "config.h"
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
@@ -33,6 +34,7 @@ static const char *NVS_NAMESPACE = "brewlink_cfg";
 #define NVS_KEY_CLIENT_NAME  "client_name"
 #define NVS_KEY_PAIRED_CLI   "paired_cli"
 #define NVS_KEY_PAIRED_BLE   "paired_ble"
+#define NVS_KEY_LED_CFG      "led_cfg"
 
 static brewlink_config_t s_cached_config;
 static SemaphoreHandle_t s_config_mutex = NULL;
@@ -126,8 +128,35 @@ static esp_err_t load_from_nvs(void) {
         ESP_LOGI(TAG, "Loaded paired BLE peripheral table from NVS");
     }
 
+    led_config_t stored_led;
+    required_size = sizeof(stored_led);
+    if (nvs_get_blob(handle, NVS_KEY_LED_CFG, &stored_led, &required_size) == ESP_OK &&
+        required_size == sizeof(stored_led)) {
+        s_cached_config.led = stored_led;
+        ESP_LOGI(TAG, "Loaded LED config from NVS (mode=%u, onboard=%d, rgb=%d/%d/%d, ws2812=%d, bright=%u%%)",
+                 (unsigned)stored_led.mode, (int)stored_led.pin_onboard,
+                 (int)stored_led.pin_r, (int)stored_led.pin_g, (int)stored_led.pin_b,
+                 (int)stored_led.pin_ws2812, (unsigned)stored_led.brightness_pct);
+    }
+
     nvs_close(handle);
     return ESP_OK;
+}
+
+void config_store_led_defaults(led_config_t *out_led) {
+    if (out_led == NULL) {
+        return;
+    }
+    memset(out_led, 0, sizeof(*out_led));
+    out_led->mode           = LED_DEFAULT_MODE;
+    out_led->pin_onboard    = LED_DEFAULT_ONBOARD_GPIO;
+    out_led->pin_r          = LED_DEFAULT_RGB_R_GPIO;
+    out_led->pin_g          = LED_DEFAULT_RGB_G_GPIO;
+    out_led->pin_b          = LED_DEFAULT_RGB_B_GPIO;
+    out_led->pin_ws2812     = LED_DEFAULT_WS2812_GPIO;
+    out_led->active_low     = LED_DEFAULT_ACTIVE_LOW;
+    out_led->color_order    = LED_DEFAULT_COLOR_ORDER;
+    out_led->brightness_pct = LED_DEFAULT_BRIGHTNESS_PCT;
 }
 
 esp_err_t config_store_init(void) {
@@ -142,6 +171,7 @@ esp_err_t config_store_init(void) {
     }
 
     memset(&s_cached_config, 0, sizeof(s_cached_config));
+    config_store_led_defaults(&s_cached_config.led);
 
     // Try reading from NVS
     esp_err_t err = load_from_nvs();
@@ -653,4 +683,84 @@ esp_err_t config_store_get_paired_ble(paired_ble_device_t out_devices[CONFIG_STO
     memcpy(out_devices, s_cached_config.paired_ble, sizeof(s_cached_config.paired_ble));
     xSemaphoreGive(s_config_mutex);
     return ESP_OK;
+}
+
+esp_err_t config_store_save_led(const led_config_t *led_cfg) {
+    if (led_cfg == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        xSemaphoreGive(s_config_mutex);
+        ESP_LOGE(TAG, "Failed to open NVS for writing LED config (err=0x%x)", err);
+        return err;
+    }
+
+    err = nvs_set_blob(handle, NVS_KEY_LED_CFG, led_cfg, sizeof(led_config_t));
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+
+    if (err == ESP_OK) {
+        s_cached_config.led = *led_cfg;
+        ESP_LOGI(TAG, "Saved LED config to NVS (mode=%u, bright=%u%%)",
+                 (unsigned)led_cfg->mode, (unsigned)led_cfg->brightness_pct);
+    } else {
+        ESP_LOGE(TAG, "Failed to persist LED config to NVS: 0x%x", err);
+    }
+
+    xSemaphoreGive(s_config_mutex);
+    return err;
+}
+
+esp_err_t config_store_get_led(led_config_t *out_led) {
+    if (out_led == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_initialized) {
+        config_store_led_defaults(out_led);
+        return ESP_OK;
+    }
+
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    *out_led = s_cached_config.led;
+    xSemaphoreGive(s_config_mutex);
+    return ESP_OK;
+}
+
+bool config_store_is_wifi_configured(void) {
+    if (!s_initialized || s_config_mutex == NULL) {
+        return false;
+    }
+    bool configured = false;
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        configured = s_cached_config.wifi_configured && (s_cached_config.wifi_ssid[0] != '\0');
+        xSemaphoreGive(s_config_mutex);
+    }
+    return configured;
+}
+
+bool config_store_is_mqtt_configured(void) {
+    if (!s_initialized || s_config_mutex == NULL) {
+        return false;
+    }
+    bool configured = false;
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        configured = (s_cached_config.mqtt_broker_uri[0] != '\0');
+        xSemaphoreGive(s_config_mutex);
+    }
+    return configured;
 }

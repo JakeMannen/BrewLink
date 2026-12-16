@@ -25,6 +25,7 @@
 #include "config.h"
 #include "wifi_manager.h"
 #include "mqtt_manager.h"
+#include "led_manager.h"
 static const char *TAG = "AUTH_MGR";
 #else
 static uint32_t s_mock_time_ms = 1000;
@@ -36,6 +37,7 @@ static uint32_t s_pin_expires_at_ms = 0;
 static bool     s_window_open = false;
 static uint32_t s_ota_unlock_expires_at_ms = 0;
 static bool     s_ota_unlocked = false;
+static volatile bool s_boot_btn_held = false;
 
 static char     s_test_api_token[CONFIG_STORE_TOKEN_MAX_LEN] = {0};
 static char     s_test_topic_key[CONFIG_STORE_TOPIC_KEY_MAX_LEN] = {0};
@@ -769,6 +771,7 @@ esp_err_t auth_manager_claim_pin_ex(const char *pin,
 
     // Dynamically subscribe MQTT client to the paired topic namespace without waiting for reconnect
     mqtt_manager_refresh_pairing_subscriptions();
+    led_manager_trigger_overlay(LED_OVERLAY_PAIR_SUCCESS);
 #else
     // Single-claim lockout: close pairing window immediately
     s_window_open = false;
@@ -1035,8 +1038,11 @@ static void boot_button_monitor_task(void *pvParameters) {
             if (!holding) {
                 holding = true;
                 hold_start_ms = now_ms;
+                s_boot_btn_held = true;
+                led_manager_notify_state_change();
             } else if (!triggered && (uint32_t)(now_ms - hold_start_ms) >= AUTH_BOOT_BTN_HOLD_MS) {
                 triggered = true;
+                s_boot_btn_held = false;
                 ESP_LOGI(TAG, "BOOT button held for 3s -> activating 60s Pairing Broadcast & 120s OTA Unlock!");
                 auth_manager_start_pairing(NULL, NULL);
                 auth_manager_unlock_ota(NULL);
@@ -1045,8 +1051,13 @@ static void boot_button_monitor_task(void *pvParameters) {
                 if (wifi_manager_get_status(&wstat) == ESP_OK && !wstat.ap_active) {
                     wifi_manager_enable_setup_ap();
                 }
+                led_manager_notify_state_change();
             }
         } else {
+            if (s_boot_btn_held) {
+                s_boot_btn_held = false;
+                led_manager_notify_state_change();
+            }
             holding = false;
             triggered = false;
         }
@@ -1091,4 +1102,8 @@ esp_err_t auth_manager_init(void) {
     }
 #endif
     return ESP_OK;
+}
+
+bool auth_manager_is_boot_button_held(void) {
+    return s_boot_btn_held;
 }

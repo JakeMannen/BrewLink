@@ -128,6 +128,16 @@ esp_err_t ble_manager_get_peers(ble_peer_device_t *out_peers, uint8_t max_peers,
  */
 uint8_t ble_manager_get_connected_count(void);
 
+/**
+ * @brief Check whether BLE active discovery scanning is currently running
+ */
+bool ble_manager_is_scanning(void);
+
+/**
+ * @brief Check whether a BLE connection attempt is currently in progress
+ */
+bool ble_manager_is_connecting(void);
+
 #ifdef __cplusplus
 }
 #endif

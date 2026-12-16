@@ -1054,7 +1054,7 @@ esp_err_t ble_manager_get_peers(ble_peer_device_t *out_peers, uint8_t max_peers,
 
 uint8_t ble_manager_get_connected_count(void) {
     uint8_t count = 0;
-    if (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (s_ble_mutex != NULL && xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         for (int i = 0; i < BLE_MAX_SIMULTANEOUS_CONNECTIONS; i++) {
             if (s_peers[i].connected) {
                 count++;
@@ -1063,4 +1063,22 @@ uint8_t ble_manager_get_connected_count(void) {
         xSemaphoreGive(s_ble_mutex);
     }
     return count;
+}
+
+bool ble_manager_is_scanning(void) {
+    bool scanning = false;
+    if (s_ble_mutex != NULL && xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        scanning = s_is_scanning;
+        xSemaphoreGive(s_ble_mutex);
+    }
+    return scanning;
+}
+
+bool ble_manager_is_connecting(void) {
+    bool connecting = false;
+    if (s_ble_mutex != NULL && xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        connecting = s_is_connecting;
+        xSemaphoreGive(s_ble_mutex);
+    }
+    return connecting;
 }
