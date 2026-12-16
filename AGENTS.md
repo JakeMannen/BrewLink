@@ -102,6 +102,9 @@ All agents must strictly obey the non-negotiable architectural and behavioral ru
     *   **No shared schemas.** Every supported equipment model has its own schema header (`include/<model>_schema.h`, e.g. `g30_schema.h`) with model-prefixed types.
     *   A boiler model like the G30 is its own schema; a fermenter model added later gets its own schema, etc.
     *   **Adding new equipment requires adding its own schema** (plus driver, telemetry mapping, tests, and doc updates).
+7.  **[Physical Status LED Feedback](.agents/rules/07-status-led-states.md)**:
+    *   Whenever a new feature needs to inform the user physically on the gateway, add an appropriate `led_state_t` (with explicit priority) or `led_overlay_t` in `led_manager` covering both RGB (`rgb_pwm`/`ws2812`) and `onboard` patterns.
+    *   Keep `web/index.html` / `web/app.js` (regenerated into `src/web_page.h`), the `README.md` LED state table, and native unit tests in sync.
 
 ---
 

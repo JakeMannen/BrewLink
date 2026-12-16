@@ -10,6 +10,7 @@ This workspace operates under the authoritative rules and skills defined in [AGE
 *   [`05-host-environment-protection.md`](.agents/rules/05-host-environment-protection.md) — Zero host installation policy (never install frameworks, addons, or tools on host; prompt user if blocked).
 
 *   [`06-per-equipment-schemas.md`](.agents/rules/06-per-equipment-schemas.md) — No shared schemas: each equipment model has its own schema (`<model>_schema.h`); adding new equipment requires adding its own schema.
+*   [`07-status-led-states.md`](.agents/rules/07-status-led-states.md) — Physical status LED feedback: add a prioritized `led_state_t` or transient `led_overlay_t` (for both RGB and onboard LEDs) whenever a new feature needs to inform the user physically, keeping Web UI, `README.md`, and unit tests in sync.
 
 ### 2. Operational Skills
 *   [`vscode-platformio`](.agents/skills/vscode-platformio/SKILL.md) — VS Code Devcontainer, PlatformIO CLI builds, check, flash, monitor, size, and tests.
