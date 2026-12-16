@@ -188,9 +188,42 @@ esp_err_t auth_manager_get_ota_unlock_status(bool *out_unlocked, uint32_t *out_r
 bool auth_manager_is_ota_unlocked(void);
 
 /**
- * @brief Return true while the physical BOOT button (GPIO 0) is currently held down
+ * @brief Return true while the configured physical pairing/setup button is currently held down
  */
 bool auth_manager_is_boot_button_held(void);
+
+/**
+ * @brief Check whether a GPIO number is valid for a physical button input on ESP32
+ * @details Accepts -1 (disabled), 0 (onboard BOOT), safe GPIOs (2..33 excluding 1/3 UART0 and 6-11 flash),
+ *          and input-only GPIOs (34, 35, 36, 39 — require external pull-up/pull-down resistor).
+ */
+bool auth_validate_button_gpio(int8_t gpio);
+
+/**
+ * @brief Return true if the given ESP32 GPIO supports internal pull-up / pull-down resistors
+ * @details Input-only GPIOs (34-39) on ESP32 do NOT have internal pull resistors.
+ */
+bool auth_button_gpio_has_internal_pull(int8_t gpio);
+
+/**
+ * @brief Return the static array of valid ESP32 button input GPIOs (excluding -1 disabled)
+ */
+const int8_t *auth_get_safe_button_gpios(size_t *out_count);
+
+/**
+ * @brief Validate a button_config_t structure
+ */
+esp_err_t auth_validate_button_config(const button_config_t *cfg, char *err_msg, size_t err_len);
+
+/**
+ * @brief Hot-apply a new physical button GPIO configuration without rebooting
+ */
+esp_err_t auth_manager_apply_button_config(const button_config_t *cfg);
+
+/**
+ * @brief Get a thread-safe copy of the active physical button configuration
+ */
+esp_err_t auth_manager_get_button_config(button_config_t *out_cfg);
 
 /**
  * @brief Override active token and pairing state in memory (used by native unit tests)

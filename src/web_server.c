@@ -1594,6 +1594,18 @@ static esp_err_t api_led_post_handler(httpd_req_t *req) {
         return send_json_response(req, "400 Bad Request", err);
     }
 
+    // Prevent pin collision with the currently configured physical button
+    button_config_t btn_cfg;
+    if (config_store_get_button(&btn_cfg) == ESP_OK &&
+        btn_cfg.pin >= 0 && led_config_uses_gpio(&cfg, btn_cfg.pin)) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "GPIO %d is currently assigned to the physical button", (int)btn_cfg.pin);
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", msg);
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
     esp_err_t save_err = config_store_save_led(&cfg);
     if (save_err != ESP_OK) {
         cJSON *err = cJSON_CreateObject();
@@ -1667,6 +1679,120 @@ static esp_err_t api_led_test_post_handler(httpd_req_t *req) {
     cJSON_AddStringToObject(resp, "status", "error");
     cJSON_AddStringToObject(resp, "error", "Failed to start LED test");
     return send_json_response(req, "500 Internal Server Error", resp);
+}
+
+// -----------------------------------------------------------------------------
+// Physical Pairing / Setup Button Configuration REST Endpoints (/api/button)
+// -----------------------------------------------------------------------------
+
+static cJSON *serialize_button_config_json(const button_config_t *btn, const char *status_str) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return NULL;
+    if (status_str) {
+        cJSON_AddStringToObject(root, "status", status_str);
+    }
+    cJSON_AddNumberToObject(root, "pin", btn->pin);
+    cJSON_AddBoolToObject(root, "active_low", btn->active_low);
+    cJSON_AddBoolToObject(root, "internal_pull", btn->internal_pull);
+    cJSON_AddBoolToObject(root, "has_internal_pull", auth_button_gpio_has_internal_pull(btn->pin));
+    cJSON_AddBoolToObject(root, "held", auth_manager_is_boot_button_held());
+
+    size_t cnt = 0;
+    const int8_t *safe = auth_get_safe_button_gpios(&cnt);
+    cJSON *gpios = cJSON_AddArrayToObject(root, "safe_gpios");
+    for (size_t i = 0; i < cnt; i++) {
+        cJSON_AddItemToArray(gpios, cJSON_CreateNumber(safe[i]));
+    }
+    return root;
+}
+
+// GET /api/button - Active physical button GPIO settings and safe GPIO list
+static esp_err_t api_button_get_handler(httpd_req_t *req) {
+    button_config_t btn;
+    if (auth_manager_get_button_config(&btn) != ESP_OK) {
+        config_store_button_defaults(&btn);
+    }
+    cJSON *root = serialize_button_config_json(&btn, "ok");
+    return send_json_response(req, "200 OK", root);
+}
+
+// POST /api/button - Validate, persist to NVS, and hot-apply physical button GPIO
+static esp_err_t api_button_post_handler(httpd_req_t *req) {
+    if (!verify_local_ui_request(req, true)) {
+        return ESP_OK;
+    }
+
+    char buf[256];
+    int ret = recv_req_body_all(req, buf, sizeof(buf));
+    if (ret <= 0 || !safe_json_nesting_ok(buf, 6)) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Invalid request body");
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root == NULL) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Invalid JSON");
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    button_config_t btn;
+    config_store_get_button(&btn);
+
+    cJSON *it = NULL;
+    if ((it = cJSON_GetObjectItem(root, "pin")) != NULL && cJSON_IsNumber(it)) {
+        btn.pin = (int8_t)it->valueint;
+    }
+    if ((it = cJSON_GetObjectItem(root, "active_low")) != NULL && cJSON_IsBool(it)) {
+        btn.active_low = cJSON_IsTrue(it);
+    }
+    if ((it = cJSON_GetObjectItem(root, "internal_pull")) != NULL && cJSON_IsBool(it)) {
+        btn.internal_pull = cJSON_IsTrue(it);
+    }
+    cJSON_Delete(root);
+
+    char val_err[96] = {0};
+    if (auth_validate_button_config(&btn, val_err, sizeof(val_err)) != ESP_OK) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", val_err[0] ? val_err : "Invalid button configuration");
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    // Prevent pin collision with the currently configured Status LED
+    led_config_t led_cfg;
+    if (config_store_get_led(&led_cfg) == ESP_OK &&
+        btn.pin >= 0 && led_config_uses_gpio(&led_cfg, btn.pin)) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "GPIO %d is currently assigned to the Status LED", (int)btn.pin);
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", msg);
+        return send_json_response(req, "400 Bad Request", err);
+    }
+
+    if (config_store_save_button(&btn) != ESP_OK) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Failed to save button configuration to NVS");
+        return send_json_response(req, "500 Internal Server Error", err);
+    }
+
+    if (auth_manager_apply_button_config(&btn) != ESP_OK) {
+        cJSON *err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "status", "error");
+        cJSON_AddStringToObject(err, "error", "Saved to NVS, but failed to apply button configuration");
+        return send_json_response(req, "500 Internal Server Error", err);
+    }
+
+    cJSON *resp = serialize_button_config_json(&btn, "ok");
+    if (resp) {
+        cJSON_AddStringToObject(resp, "message", "Button GPIO settings saved and applied");
+    }
+    return send_json_response(req, "200 OK", resp);
 }
 
 // GET /api/ble/peers - Paired and connected BLE devices
@@ -2406,6 +2532,13 @@ esp_err_t web_server_start(void) {
 
     httpd_uri_t uri_led_test = {.uri = "/api/led/test", .method = HTTP_POST, .handler = api_led_test_post_handler};
     httpd_register_uri_handler(s_server, &uri_led_test);
+
+    // Physical Pairing / Setup Button Configuration Endpoints
+    httpd_uri_t uri_btn_get = {.uri = "/api/button", .method = HTTP_GET, .handler = api_button_get_handler};
+    httpd_register_uri_handler(s_server, &uri_btn_get);
+
+    httpd_uri_t uri_btn_post = {.uri = "/api/button", .method = HTTP_POST, .handler = api_button_post_handler};
+    httpd_register_uri_handler(s_server, &uri_btn_post);
 
     httpd_uri_t uri_ble_peers = {.uri = "/api/ble/peers", .method = HTTP_GET, .handler = api_ble_peers_get_handler};
     httpd_register_uri_handler(s_server, &uri_ble_peers);

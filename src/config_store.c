@@ -35,6 +35,7 @@ static const char *NVS_NAMESPACE = "brewlink_cfg";
 #define NVS_KEY_PAIRED_CLI   "paired_cli"
 #define NVS_KEY_PAIRED_BLE   "paired_ble"
 #define NVS_KEY_LED_CFG      "led_cfg"
+#define NVS_KEY_BTN_CFG      "btn_cfg"
 
 static brewlink_config_t s_cached_config;
 static SemaphoreHandle_t s_config_mutex = NULL;
@@ -139,8 +140,28 @@ static esp_err_t load_from_nvs(void) {
                  (int)stored_led.pin_ws2812, (unsigned)stored_led.brightness_pct);
     }
 
+    button_config_t stored_btn;
+    required_size = sizeof(stored_btn);
+    if (nvs_get_blob(handle, NVS_KEY_BTN_CFG, &stored_btn, &required_size) == ESP_OK &&
+        required_size == sizeof(stored_btn)) {
+        s_cached_config.button = stored_btn;
+        ESP_LOGI(TAG, "Loaded button config from NVS (pin=%d, active_%s, pull=%s)",
+                 (int)stored_btn.pin, stored_btn.active_low ? "low" : "high",
+                 stored_btn.internal_pull ? "internal" : "external");
+    }
+
     nvs_close(handle);
     return ESP_OK;
+}
+
+void config_store_button_defaults(button_config_t *out_btn) {
+    if (out_btn == NULL) {
+        return;
+    }
+    memset(out_btn, 0, sizeof(*out_btn));
+    out_btn->pin           = BUTTON_DEFAULT_GPIO;
+    out_btn->active_low    = BUTTON_DEFAULT_ACTIVE_LOW;
+    out_btn->internal_pull = BUTTON_DEFAULT_INTERNAL_PULL;
 }
 
 void config_store_led_defaults(led_config_t *out_led) {
@@ -172,6 +193,7 @@ esp_err_t config_store_init(void) {
 
     memset(&s_cached_config, 0, sizeof(s_cached_config));
     config_store_led_defaults(&s_cached_config.led);
+    config_store_button_defaults(&s_cached_config.button);
 
     // Try reading from NVS
     esp_err_t err = load_from_nvs();
@@ -763,4 +785,61 @@ bool config_store_is_mqtt_configured(void) {
         xSemaphoreGive(s_config_mutex);
     }
     return configured;
+}
+
+esp_err_t config_store_save_button(const button_config_t *btn_cfg) {
+    if (btn_cfg == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        xSemaphoreGive(s_config_mutex);
+        ESP_LOGE(TAG, "Failed to open NVS for writing button config (err=0x%x)", err);
+        return err;
+    }
+
+    err = nvs_set_blob(handle, NVS_KEY_BTN_CFG, btn_cfg, sizeof(button_config_t));
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+
+    if (err == ESP_OK) {
+        s_cached_config.button = *btn_cfg;
+        ESP_LOGI(TAG, "Saved button config to NVS (pin=%d, active_%s, pull=%s)",
+                 (int)btn_cfg->pin, btn_cfg->active_low ? "low" : "high",
+                 btn_cfg->internal_pull ? "internal" : "external");
+    } else {
+        ESP_LOGE(TAG, "Failed to persist button config to NVS: 0x%x", err);
+    }
+
+    xSemaphoreGive(s_config_mutex);
+    return err;
+}
+
+esp_err_t config_store_get_button(button_config_t *out_btn) {
+    if (out_btn == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_initialized) {
+        config_store_button_defaults(out_btn);
+        return ESP_OK;
+    }
+
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    *out_btn = s_cached_config.button;
+    xSemaphoreGive(s_config_mutex);
+    return ESP_OK;
 }

@@ -163,6 +163,11 @@ esp_err_t led_validate_config(const led_config_t *cfg, char *err_msg, size_t err
 const int8_t *led_get_safe_gpios(size_t *out_count);
 
 /**
+ * @brief Check whether a given GPIO is actively used by the provided LED configuration
+ */
+bool led_config_uses_gpio(const led_config_t *cfg, int8_t gpio);
+
+/**
  * @brief Resolve the highest-priority led_state_t from aggregated subsystem inputs
  */
 led_state_t led_resolve_state(const led_system_inputs_t *in);

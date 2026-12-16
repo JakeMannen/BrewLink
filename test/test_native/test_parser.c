@@ -2061,6 +2061,79 @@ void test_led_render_polarity_ws2812_and_identify_overlay(void) {
     TEST_ASSERT_EQUAL_UINT8(0, hw.r);
 }
 
+void test_button_gpio_validation_and_led_conflict_check(void) {
+    // Valid button pins: disabled (-1), onboard BOOT (0), safe GPIOs (32/33), input-only (34-36, 39)
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(BUTTON_GPIO_DISABLED));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(0));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(32));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(33));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(34));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(35));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(36));
+    TEST_ASSERT_TRUE(auth_validate_button_gpio(39));
+
+    // Internal pull-up/pull-down support: only GPIO 0..33 (not -1 or 34..39)
+    TEST_ASSERT_FALSE(auth_button_gpio_has_internal_pull(-1));
+    TEST_ASSERT_TRUE(auth_button_gpio_has_internal_pull(0));
+    TEST_ASSERT_TRUE(auth_button_gpio_has_internal_pull(32));
+    TEST_ASSERT_TRUE(auth_button_gpio_has_internal_pull(33));
+    TEST_ASSERT_FALSE(auth_button_gpio_has_internal_pull(34));
+    TEST_ASSERT_FALSE(auth_button_gpio_has_internal_pull(39));
+
+    // Unsafe / reserved / unbonded pins rejected
+    TEST_ASSERT_FALSE(auth_validate_button_gpio(-2));
+    TEST_ASSERT_FALSE(auth_validate_button_gpio(1));   // UART0 TX
+    TEST_ASSERT_FALSE(auth_validate_button_gpio(3));   // UART0 RX
+    for (int8_t p = 6; p <= 11; p++) {
+        TEST_ASSERT_FALSE(auth_validate_button_gpio(p)); // SPI Flash
+    }
+    TEST_ASSERT_FALSE(auth_validate_button_gpio(37));  // Unbonded
+    TEST_ASSERT_FALSE(auth_validate_button_gpio(38));  // Unbonded
+    TEST_ASSERT_FALSE(auth_validate_button_gpio(40));
+
+    // Apply/get button config in native mode
+    button_config_t bcfg = {.pin = 32, .active_low = true, .internal_pull = true};
+    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_apply_button_config(&bcfg));
+    button_config_t readback;
+    TEST_ASSERT_EQUAL_INT(ESP_OK, auth_manager_get_button_config(&readback));
+    TEST_ASSERT_EQUAL_INT8(32, readback.pin);
+    TEST_ASSERT_TRUE(readback.active_low);
+
+    // Reject invalid button config
+    bcfg.pin = 7;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, auth_manager_apply_button_config(&bcfg));
+
+    // Cross-pin conflict check with LED config
+    led_config_t lcfg = {
+        .mode = LED_MODE_ONBOARD,
+        .pin_onboard = 13,
+        .pin_r = 25,
+        .pin_g = 26,
+        .pin_b = 27,
+        .pin_ws2812 = 14,
+        .active_low = false,
+        .color_order = LED_COLOR_ORDER_GRB,
+        .brightness_pct = 60
+    };
+    TEST_ASSERT_TRUE(led_config_uses_gpio(&lcfg, 13));
+    TEST_ASSERT_FALSE(led_config_uses_gpio(&lcfg, 25)); // inactive in onboard mode
+    TEST_ASSERT_FALSE(led_config_uses_gpio(&lcfg, 32));
+
+    lcfg.mode = LED_MODE_RGB_PWM;
+    TEST_ASSERT_FALSE(led_config_uses_gpio(&lcfg, 13));
+    TEST_ASSERT_TRUE(led_config_uses_gpio(&lcfg, 25));
+    TEST_ASSERT_TRUE(led_config_uses_gpio(&lcfg, 26));
+    TEST_ASSERT_TRUE(led_config_uses_gpio(&lcfg, 27));
+
+    lcfg.mode = LED_MODE_RGB_WS2812;
+    TEST_ASSERT_TRUE(led_config_uses_gpio(&lcfg, 14));
+    TEST_ASSERT_FALSE(led_config_uses_gpio(&lcfg, 25));
+
+    lcfg.mode = LED_MODE_DISABLED;
+    TEST_ASSERT_FALSE(led_config_uses_gpio(&lcfg, 13));
+    TEST_ASSERT_FALSE(led_config_uses_gpio(&lcfg, 14));
+}
+
 // =============================================================================
 int main(int argc, char **argv) {
     UNITY_BEGIN();
@@ -2144,6 +2217,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_led_gpio_safety_and_config_validation);
     RUN_TEST(test_led_state_priority_resolution);
     RUN_TEST(test_led_render_polarity_ws2812_and_identify_overlay);
+    RUN_TEST(test_button_gpio_validation_and_led_conflict_check);
 
     return UNITY_END();
 }

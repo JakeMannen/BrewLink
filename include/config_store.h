@@ -74,6 +74,15 @@ typedef struct {
 } led_config_t;
 
 /**
+ * @brief Persistent record for physical pairing/setup button GPIO configuration
+ */
+typedef struct {
+    int8_t  pin;             /**< GPIO number (-1=disabled, 0=BOOT, or safe input GPIO e.g. 32/33) */
+    bool    active_low;      /**< true=pressed reads LOW (switch to GND), false=pressed reads HIGH */
+    bool    internal_pull;   /**< Enable internal pull-up/pull-down (ignored on input-only GPIO 34-39) */
+} button_config_t;
+
+/**
  * @brief In-memory cached configuration snapshot
  */
 typedef struct {
@@ -94,6 +103,7 @@ typedef struct {
     paired_client_t     paired_clients[CONFIG_STORE_MAX_PAIRED_CLIENTS];
     paired_ble_device_t paired_ble[CONFIG_STORE_MAX_PAIRED_BLE];
     led_config_t        led;
+    button_config_t     button;
 } brewlink_config_t;
 
 /**
@@ -218,6 +228,26 @@ bool config_store_is_wifi_configured(void);
  * @brief Lightweight lock-safe check whether an MQTT broker URI is configured
  */
 bool config_store_is_mqtt_configured(void);
+
+/**
+ * @brief Populate a button_config_t struct with BrewLink compile-time defaults
+ * @param[out] out_btn Destination button config struct
+ */
+void config_store_button_defaults(button_config_t *out_btn);
+
+/**
+ * @brief Persist physical button configuration to NVS and update in-memory cache
+ * @param[in] btn_cfg Validated button configuration to store
+ * @return ESP_OK on success, or ESP error code.
+ */
+esp_err_t config_store_save_button(const button_config_t *btn_cfg);
+
+/**
+ * @brief Retrieve thread-safe copy of the persisted physical button configuration
+ * @param[out] out_btn Destination button config struct
+ * @return ESP_OK on success, or ESP error code.
+ */
+esp_err_t config_store_get_button(button_config_t *out_btn);
 
 #ifdef __cplusplus
 }

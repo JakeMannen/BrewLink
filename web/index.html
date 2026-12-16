@@ -34,7 +34,7 @@
   <button class="tab-btn" data-tab="tab-ble" onclick="switchTab('tab-ble',this)"><span class="idx">04</span>Bluetooth</button>
   <button class="tab-btn" data-tab="tab-g30" id="nav-tab-g30" onclick="switchTab('tab-g30',this)"><span class="idx">05</span>G30 Controller</button>
   <button class="tab-btn" data-tab="tab-firmware" id="nav-tab-firmware" onclick="switchTab('tab-firmware',this)"><span class="idx">06</span>Firmware OTA</button>
-  <button class="tab-btn" data-tab="tab-led" id="nav-tab-led" onclick="switchTab('tab-led',this)"><span class="idx">07</span>Status LED</button>
+  <button class="tab-btn" data-tab="tab-led" id="nav-tab-led" onclick="switchTab('tab-led',this)"><span class="idx">07</span>LED &amp; Button</button>
 </nav>
 
 <div id="ota-global-bar" class="ota-global-bar" style="display:none;">
@@ -229,7 +229,7 @@
   <div class="card">
     <h2><span><span class="num">01</span>External Client Pairing (WebSockets / MQTT / REST)</span><span class="tag tag-muted" id="pair-status-badge">Unpaired</span></h2>
     <div class="alert" id="alert-pair"></div>
-    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:12px;">Hold the physical <strong>BOOT</strong> button on the ESP32 for 3 seconds (or click below) to open a 60-second <strong>Push-Button Pairing &amp; Network Broadcast</strong> window. External clients on the LAN or MQTT broker automatically discover BrewLink, pair without needing a code, and receive a unique <code>&lt;name&gt;-&lt;suffix&gt;</code> identity.</p>
+    <p style="font-size:0.85rem;color:var(--muted);margin-bottom:12px;">Hold the configured physical button (default <strong>BOOT / GPIO 0</strong>, configurable in <strong>LED &amp; Button</strong>) for 3 seconds — or click below — to open a 60-second <strong>Push-Button Pairing &amp; Network Broadcast</strong> window. External clients on the LAN or MQTT broker automatically discover BrewLink, pair without needing a code, and receive a unique <code>&lt;name&gt;-&lt;suffix&gt;</code> identity.</p>
     <div id="pair-pin-box" style="display:none;padding:14px 16px;background:var(--accent-soft);border:1px solid rgba(56,189,248,0.45);border-radius:10px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
         <div class="mono" style="font-weight:700;color:var(--accent-bright);font-size:0.86rem;">BROADCASTING PAIRING MODE (UDP :53540 &amp; MQTT)</div>
@@ -694,7 +694,46 @@
   </div>
 
   <div class="card">
-    <h2><span><span class="num">03</span>Device State Color &amp; Blink Legend (Priority Order)</span></h2>
+    <h2><span><span class="num">03</span>Physical Pairing / Setup Button GPIO</span><span class="tag tag-muted" id="btn-live-badge">--</span></h2>
+    <div class="alert" id="alert-btn"></div>
+    <p style="font-size:0.83rem;color:var(--muted);margin-bottom:12px;">Holding this button for 3 seconds activates the 60s client pairing broadcast, 120s OTA unlock, and setup SoftAP. For an external enclosure button, use a non-strapping pin like <strong>GPIO 32</strong> or <strong>GPIO 33</strong> (switch to GND) instead of <code>GPIO 0</code>.</p>
+
+    <div class="led-preset-row">
+      <span class="mono" style="font-size:0.74rem;color:var(--muted);">PRESETS:</span>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('ext32')">External Button (GPIO 32)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('ext33')">External Button (GPIO 33)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('ext34')">Input-Only (GPIO 34 + ext pull-up)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('boot0')">Onboard BOOT (GPIO 0)</button>
+      <button type="button" class="btn btn-sm btn-secondary" onclick="applyButtonPreset('disabled')">Disabled</button>
+    </div>
+
+    <div class="grid3" style="margin-top:12px;">
+      <div class="form-group">
+        <label for="btn-pin">Button GPIO</label>
+        <select id="btn-pin" onchange="updateButtonPullHint()"></select>
+      </div>
+      <div class="form-group">
+        <label for="btn-polarity">Button Wiring / Polarity</label>
+        <select id="btn-polarity">
+          <option value="1">Active-Low (Switch to GND)</option>
+          <option value="0">Active-High (Switch to 3.3V)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="btn-pull">Pull Resistor</label>
+        <select id="btn-pull">
+          <option value="1">Internal Pull-Up / Pull-Down</option>
+          <option value="0">External Pull Resistor</option>
+        </select>
+      </div>
+    </div>
+
+    <p id="btn-pull-note" style="font-size:0.75rem;color:var(--muted);margin-bottom:12px;">Internal pull-up/pull-down is supported on GPIO 0&ndash;33. Input-only pins (GPIO 34, 35, 36, 39) require an external 10 k&Omega; pull resistor.</p>
+    <button class="btn" id="btn-save-button" onclick="saveButtonConfig()">Save &amp; Apply Button Config</button>
+  </div>
+
+  <div class="card">
+    <h2><span><span class="num">04</span>Device State Color &amp; Blink Legend (Priority Order)</span></h2>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Priority</th><th>Device State</th><th>RGB LED Color &amp; Pattern</th><th>Onboard Single-Color Pattern</th></tr></thead>

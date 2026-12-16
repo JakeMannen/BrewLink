@@ -1771,6 +1771,136 @@ async function testLedColor(r, g, b) {
   } catch (e) { showAlert('alert-led', 'danger', 'LED preview error: ' + e); }
 }
 
+/* Physical Pairing / Setup Button Configuration */
+const BTN_SAFE_GPIOS_DEFAULT = [0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39];
+const BTN_INPUT_ONLY_GPIOS = new Set([34, 35, 36, 39]);
+let gBtnFormLoaded = false;
+
+function populateButtonGpioSelect(gpios) {
+  const sel = document.getElementById('btn-pin');
+  if (!sel) return;
+  const list = (Array.isArray(gpios) && gpios.length > 0) ? gpios : BTN_SAFE_GPIOS_DEFAULT;
+  if (sel.options.length === list.length + 1) return;
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const disOpt = document.createElement('option');
+  disOpt.value = '-1';
+  disOpt.textContent = 'Disabled (No physical button)';
+  sel.appendChild(disOpt);
+  list.forEach(pin => {
+    const opt = document.createElement('option');
+    opt.value = String(pin);
+    let lbl = 'GPIO ' + pin;
+    if (pin === 0) lbl += ' (Onboard BOOT — strapping)';
+    else if (pin === 32 || pin === 33) lbl += ' (Recommended external)';
+    else if (BTN_INPUT_ONLY_GPIOS.has(pin)) lbl += ' (input-only, ext. 10k pull)';
+    else if (LED_STRAPPING_GPIOS.has(pin)) lbl += ' (strapping)';
+    opt.textContent = lbl;
+    sel.appendChild(opt);
+  });
+  if (prev !== '') sel.value = prev;
+}
+
+function updateButtonPullHint() {
+  const pin = parseInt(document.getElementById('btn-pin').value, 10);
+  const pullSel = document.getElementById('btn-pull');
+  const note = document.getElementById('btn-pull-note');
+  if (!pullSel || !note) return;
+  if (pin < 0) {
+    pullSel.disabled = true;
+    note.textContent = 'Physical button monitoring is disabled. Pairing and OTA unlock can still be started from the Web UI.';
+  } else if (BTN_INPUT_ONLY_GPIOS.has(pin)) {
+    pullSel.value = '0';
+    pullSel.disabled = true;
+    note.textContent = 'GPIO ' + pin + ' is input-only on ESP32 and has NO internal pull-up/pull-down — wire an external 10 kΩ pull resistor.';
+  } else if (pin === 0) {
+    pullSel.disabled = false;
+    note.textContent = 'GPIO 0 is the onboard BOOT strapping pin. Fine for a DevKitC onboard button, but avoid long external enclosure wires that could trigger download mode on reset.';
+  } else {
+    pullSel.disabled = false;
+    note.textContent = 'GPIO ' + pin + ' supports internal pull-up/pull-down (connect a momentary switch directly between GPIO ' + pin + ' and GND for Active-Low).';
+  }
+}
+
+function applyButtonPreset(preset) {
+  populateButtonGpioSelect(BTN_SAFE_GPIOS_DEFAULT);
+  if (preset === 'ext32') {
+    document.getElementById('btn-pin').value = '32';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '1';
+  } else if (preset === 'ext33') {
+    document.getElementById('btn-pin').value = '33';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '1';
+  } else if (preset === 'ext34') {
+    document.getElementById('btn-pin').value = '34';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '0';
+  } else if (preset === 'boot0') {
+    document.getElementById('btn-pin').value = '0';
+    document.getElementById('btn-polarity').value = '1';
+    document.getElementById('btn-pull').value = '1';
+  } else if (preset === 'disabled') {
+    document.getElementById('btn-pin').value = '-1';
+  }
+  updateButtonPullHint();
+  showAlert('alert-btn', 'info', 'Preset loaded — click "Save & Apply Button Config" to activate.');
+}
+
+async function fetchButtonConfig(forcePopulate) {
+  try {
+    const res = await fetch('/api/button', {cache: 'no-store'});
+    if (!res.ok) return;
+    const d = await res.json();
+    populateButtonGpioSelect(d.safe_gpios);
+
+    const badge = document.getElementById('btn-live-badge');
+    if (badge) {
+      if (d.pin < 0) {
+        badge.className = 'tag tag-muted';
+        badge.textContent = 'DISABLED';
+      } else {
+        badge.className = d.held ? 'tag tag-blue' : 'tag tag-green';
+        badge.textContent = 'GPIO ' + d.pin + (d.held ? ' · HELD' : '');
+      }
+    }
+
+    if (forcePopulate || !gBtnFormLoaded) {
+      document.getElementById('btn-pin').value = String(d.pin);
+      document.getElementById('btn-polarity').value = d.active_low ? '1' : '0';
+      document.getElementById('btn-pull').value = (d.internal_pull && d.has_internal_pull) ? '1' : '0';
+      updateButtonPullHint();
+      gBtnFormLoaded = true;
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function saveButtonConfig() {
+  const pin = parseInt(document.getElementById('btn-pin').value, 10);
+  const payload = {
+    pin: pin,
+    active_low: document.getElementById('btn-polarity').value === '1',
+    internal_pull: (pin >= 0 && !BTN_INPUT_ONLY_GPIOS.has(pin)) ? (document.getElementById('btn-pull').value === '1') : false
+  };
+  const btn = document.getElementById('btn-save-button');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/button', {method: 'POST', headers: BL_JSON_HDR, body: JSON.stringify(payload)});
+    const d = await res.json();
+    if (!res.ok || d.status !== 'ok') {
+      showAlert('alert-btn', 'danger', d.error || 'Failed to save button settings');
+      return;
+    }
+    gBtnFormLoaded = false;
+    await fetchButtonConfig(true);
+    showAlert('alert-btn', 'success', d.message || 'Button GPIO settings saved and applied!');
+  } catch (e) {
+    showAlert('alert-btn', 'danger', 'Error saving button settings: ' + e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* Visibility-Aware & Tab-Aware Polling Scheduler (Minimizes Core 0 HTTP Load) */
 const POLL_TASKS = {
   status: {fn: fetchStatus, last: 0, busy: false},
@@ -1797,7 +1927,7 @@ function triggerTabRefresh(tabId) {
   else if (tabId === 'tab-ble') { runPoller('ble'); }
   else if (tabId === 'tab-g30') { runPoller('g30'); }
   else if (tabId === 'tab-firmware') { runPoller('ota'); }
-  else if (tabId === 'tab-led') { fetchLedConfig(true); }
+  else if (tabId === 'tab-led') { fetchLedConfig(true); fetchButtonConfig(true); }
 }
 
 function pollTick() {

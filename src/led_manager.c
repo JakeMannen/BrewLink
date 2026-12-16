@@ -73,6 +73,23 @@ bool led_validate_gpio(int8_t gpio) {
     return false;
 }
 
+bool led_config_uses_gpio(const led_config_t *cfg, int8_t gpio) {
+    if (cfg == NULL || gpio < 0) {
+        return false;
+    }
+    switch ((led_mode_t)cfg->mode) {
+        case LED_MODE_ONBOARD:
+            return cfg->pin_onboard == gpio;
+        case LED_MODE_RGB_PWM:
+            return cfg->pin_r == gpio || cfg->pin_g == gpio || cfg->pin_b == gpio;
+        case LED_MODE_RGB_WS2812:
+            return cfg->pin_ws2812 == gpio;
+        case LED_MODE_DISABLED:
+        default:
+            return false;
+    }
+}
+
 esp_err_t led_validate_config(const led_config_t *cfg, char *err_msg, size_t err_len) {
     if (cfg == NULL) {
         if (err_msg && err_len > 0) snprintf(err_msg, err_len, "LED configuration is NULL");

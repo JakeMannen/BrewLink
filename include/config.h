@@ -112,6 +112,14 @@ typedef struct {
 #define LED_TASK_TICK_MS                    30    // ~33 Hz smooth animation tick
 
 // =============================================================================
+// Physical Pairing / Setup Button Defaults (Core 1)
+// =============================================================================
+#define BUTTON_GPIO_DISABLED                (-1)
+#define BUTTON_DEFAULT_GPIO                 0     // Onboard BOOT button (DevKitC); use GPIO 32/33 for external button
+#define BUTTON_DEFAULT_ACTIVE_LOW           true  // true = momentary switch to GND
+#define BUTTON_DEFAULT_INTERNAL_PULL        true  // Enable internal pull-up/down where supported (GPIO 0..33)
+
+// =============================================================================
 // Wi-Fi Setup SoftAP & Web Server Configuration
 // =============================================================================
 #define WIFI_AP_SSID_PREFIX                 "BrewLink-Setup"
