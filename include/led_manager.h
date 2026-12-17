@@ -209,6 +209,12 @@ void led_pack_ws2812_bytes(led_rgb_t rgb, led_color_order_t order, uint8_t out_b
 uint8_t led_apply_polarity(uint8_t duty, bool active_low);
 
 /**
+ * @brief Map an 8-bit brightness value (0..255) to full ESP32 8-bit LEDC duty (0..256)
+ * @details 0 maps to 0 (true 0% duty) and 255 maps to 256 (true 100% duty on 2^8 timer).
+ */
+uint32_t led_pwm_duty_8bit(uint8_t val);
+
+/**
  * @brief Convert led_mode_t to lowercase string identifier
  */
 const char *led_mode_to_str(led_mode_t mode);

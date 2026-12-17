@@ -2002,12 +2002,16 @@ void test_led_state_priority_resolution(void) {
 }
 
 void test_led_render_polarity_ws2812_and_identify_overlay(void) {
-    // Polarity helper (Common Cathode vs Common Anode)
+    // Polarity helper and full 8-bit LEDC duty scaling (0..256)
     TEST_ASSERT_EQUAL_UINT8(0, led_apply_polarity(0, false));
     TEST_ASSERT_EQUAL_UINT8(255, led_apply_polarity(255, false));
     TEST_ASSERT_EQUAL_UINT8(255, led_apply_polarity(0, true));
     TEST_ASSERT_EQUAL_UINT8(0, led_apply_polarity(255, true));
     TEST_ASSERT_EQUAL_UINT8(155, led_apply_polarity(100, true));
+    TEST_ASSERT_EQUAL_UINT32(0, led_pwm_duty_8bit(0));
+    TEST_ASSERT_EQUAL_UINT32(128, led_pwm_duty_8bit(128));
+    TEST_ASSERT_EQUAL_UINT32(254, led_pwm_duty_8bit(254));
+    TEST_ASSERT_EQUAL_UINT32(256, led_pwm_duty_8bit(255));
 
     // WS2812 byte packing (GRB vs RGB)
     uint8_t bytes[3] = {0};

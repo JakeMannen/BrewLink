@@ -502,6 +502,10 @@ uint8_t led_apply_polarity(uint8_t duty, bool active_low) {
     return active_low ? (uint8_t)(255U - duty) : duty;
 }
 
+uint32_t led_pwm_duty_8bit(uint8_t val) {
+    return (val >= 255U) ? 256U : (uint32_t)val;
+}
+
 const char *led_mode_to_str(led_mode_t mode) {
     switch (mode) {
         case LED_MODE_DISABLED:   return "disabled";
@@ -607,22 +611,25 @@ static uint32_t led_now_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000LL);
 }
 
+static void hw_deconfig_ledc_channel(ledc_channel_t ch, int8_t pin) {
+    ledc_stop(LED_LEDC_SPEED_MODE, ch, 0);
+    ledc_channel_config_t deconf = {0};
+    deconf.speed_mode  = LED_LEDC_SPEED_MODE;
+    deconf.channel     = ch;
+    deconf.deconfigure = true;
+    ledc_channel_config(&deconf);
+    if (pin >= 0) {
+        gpio_reset_pin((gpio_num_t)pin);
+    }
+}
+
 static void hw_teardown(void) {
     if (s_hw_mode == LED_MODE_ONBOARD) {
-        ledc_stop(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R, s_hw_active_low ? 1 : 0);
-        if (s_hw_pins[0] >= 0) {
-            gpio_reset_pin((gpio_num_t)s_hw_pins[0]);
-        }
+        hw_deconfig_ledc_channel(LED_LEDC_CH_R, s_hw_pins[0]);
     } else if (s_hw_mode == LED_MODE_RGB_PWM) {
-        uint32_t idle = s_hw_active_low ? 1 : 0;
-        ledc_stop(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R, idle);
-        ledc_stop(LED_LEDC_SPEED_MODE, LED_LEDC_CH_G, idle);
-        ledc_stop(LED_LEDC_SPEED_MODE, LED_LEDC_CH_B, idle);
-        for (int i = 0; i < 3; i++) {
-            if (s_hw_pins[i] >= 0) {
-                gpio_reset_pin((gpio_num_t)s_hw_pins[i]);
-            }
-        }
+        hw_deconfig_ledc_channel(LED_LEDC_CH_R, s_hw_pins[0]);
+        hw_deconfig_ledc_channel(LED_LEDC_CH_G, s_hw_pins[1]);
+        hw_deconfig_ledc_channel(LED_LEDC_CH_B, s_hw_pins[2]);
     } else if (s_hw_mode == LED_MODE_RGB_WS2812) {
         // Send black pixel before disabling so WS2812 turns off cleanly
         if (s_rmt_chan != NULL && s_rmt_encoder != NULL) {
@@ -670,15 +677,14 @@ static esp_err_t hw_init_ledc_timer(void) {
 }
 
 static esp_err_t hw_init_ledc_channel(ledc_channel_t ch, int8_t pin, bool active_low) {
-    ledc_channel_config_t ch_cfg = {
-        .gpio_num   = (int)pin,
-        .speed_mode = LED_LEDC_SPEED_MODE,
-        .channel    = ch,
-        .intr_type  = LEDC_INTR_DISABLE,
-        .timer_sel  = LED_LEDC_TIMER,
-        .duty       = led_apply_polarity(0, active_low),
-        .hpoint     = 0,
-    };
+    ledc_channel_config_t ch_cfg = {0};
+    ch_cfg.gpio_num            = (int)pin;
+    ch_cfg.speed_mode          = LED_LEDC_SPEED_MODE;
+    ch_cfg.channel             = ch;
+    ch_cfg.timer_sel           = LED_LEDC_TIMER;
+    ch_cfg.duty                = 0;
+    ch_cfg.hpoint              = 0;
+    ch_cfg.flags.output_invert = active_low ? 1U : 0U;
     return ledc_channel_config(&ch_cfg);
 }
 
@@ -794,14 +800,13 @@ static void hw_write_rgb(led_rgb_t rgb, uint32_t now_ms) {
 
     if (s_hw_mode == LED_MODE_ONBOARD) {
         if (!changed) return;
-        uint32_t duty = led_apply_polarity(rgb.r, s_hw_active_low);
-        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R, duty);
+        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R, led_pwm_duty_8bit(rgb.r));
         ledc_update_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R);
     } else if (s_hw_mode == LED_MODE_RGB_PWM) {
         if (!changed) return;
-        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R, led_apply_polarity(rgb.r, s_hw_active_low));
-        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_G, led_apply_polarity(rgb.g, s_hw_active_low));
-        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_B, led_apply_polarity(rgb.b, s_hw_active_low));
+        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R, led_pwm_duty_8bit(rgb.r));
+        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_G, led_pwm_duty_8bit(rgb.g));
+        ledc_set_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_B, led_pwm_duty_8bit(rgb.b));
         ledc_update_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_R);
         ledc_update_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_G);
         ledc_update_duty(LED_LEDC_SPEED_MODE, LED_LEDC_CH_B);

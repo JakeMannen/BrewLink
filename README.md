@@ -58,7 +58,7 @@ flowchart LR
   * **Embedded Web Dashboard**: Self-contained web interface to monitor sessions, view live RSSI and connection statuses, and control equipment.
   * **Push-Button Pairing**: Simple 3-second hold of the configured physical button (default `BOOT` / GPIO 0; configurable to external pins like GPIO 32/33 in the Web UI) activates pairing mode with automatic UDP (`255.255.255.255:53540`) and MQTT discovery beacons.
   * **Secure Authentication**: HMAC-SHA256 and token-based API authentication for external clients.
-* **Configurable Status LED & Button GPIO**: Visualizes gateway, network, Bluetooth, pairing, brewing prompt, OTA, and error states via the onboard single-color LED (default GPIO 13 on HUZZAH32), an external 4-pin RGB LED (LEDC PWM, common cathode/anode), or a single-wire WS2812/NeoPixel LED (RMT), alongside a configurable pairing/setup button GPIO — all editable live in the Web UI (`07 LED & Button`) and persisted in NVS.
+* **Configurable Status LED & Button GPIO**: Visualizes gateway, network, Bluetooth, pairing, brewing prompt, OTA, and error states via the onboard single-color LED (default GPIO 13 on HUZZAH32), an external 4-pin RGB LED (LEDC PWM, common cathode/anode), or a single-wire WS2812/NeoPixel LED (RMT), alongside a configurable pairing/setup button GPIO — all editable live in the Web UI (`07 ESP Config`) and persisted in NVS.
 
 ---
 
@@ -72,7 +72,7 @@ BrewLink leverages the ESP32 dual-core Xtensa processor via FreeRTOS:
 
 ## Status LED Indicators
 
-BrewLink supports four runtime-selectable LED output modes configured in the Web UI (**07 LED & Button**) or via `POST /api/led` and persisted in NVS:
+BrewLink supports four runtime-selectable LED output modes configured in the Web UI (**07 ESP Config**) or via `POST /api/led` and persisted in NVS:
 
 * **Onboard Single-Color LED (Default)**: 1-channel LEDC PWM on **GPIO 13** (Adafruit HUZZAH32 Feather; preset available for ESP32-DevKitC **GPIO 2**), configurable polarity (`active-high` / `active-low`) and brightness (`0–100%`).
 * **External Discrete 4-Pin RGB LED**: 3-channel LEDC PWM (default **R=25, G=26, B=27**), supporting both Common Cathode and Common Anode wiring.
@@ -102,7 +102,7 @@ States are evaluated strictly in priority order (highest active condition takes 
 * **Command / Auth Error Flash**: Bright **Red** triple flash (1.2 s) when an outbound command sequence fails.
 
 ### Configurable Physical Button (`GET/POST /api/button`)
-The 3-second hold pairing/OTA-unlock/SoftAP button defaults to **GPIO 0** (`BOOT` on DevKitC) and can be remapped live in **07 LED & Button** (or `POST /api/button`) without rebooting. For external enclosure buttons, **GPIO 32** or **GPIO 33** wired to GND (Active-Low with internal pull-up) is recommended to avoid boot-strapping or USB auto-flash conflicts. Input-only pins (**GPIO 34, 35, 36, 39**) are also supported with an external 10 kΩ pull resistor. Pin collisions between the button and active LED channels are automatically rejected.
+The 3-second hold pairing/OTA-unlock/SoftAP button defaults to **GPIO 0** (`BOOT` on DevKitC) and can be remapped live in **07 ESP Config** (or `POST /api/button`) without rebooting. For external enclosure buttons, **GPIO 32** or **GPIO 33** wired to GND (Active-Low with internal pull-up) is recommended to avoid boot-strapping or USB auto-flash conflicts. Input-only pins (**GPIO 34, 35, 36, 39**) are also supported with an external 10 kΩ pull resistor. Pin collisions between the button and active LED channels are automatically rejected.
 
 ---
 
