@@ -22,7 +22,7 @@ Adding physical LED feedback is incomplete without updating all four layers:
     *   Use lightweight stack-safe getters when polling state (never copy large structs onto `led_status_task`'s stack) and call `led_manager_notify_state_change()` or `led_manager_trigger_overlay()` on state transitions.
 2.  **Web UI (`web/index.html`, `web/app.js` → `src/web_page.h`)**:
     *   Add the state label to `LED_STATE_LABELS` in `web/app.js`.
-    *   Update the priority-ordered **Device State Color & Blink Legend** table in Tab `07 Status LED` (`web/index.html`).
+    *   Update the priority-ordered **Device State Color & Blink Legend** table in Tab `07 ESP Config` (`web/index.html`).
     *   Regenerate `src/web_page.h` with `python3 tools/build_web.py`.
 3.  **Documentation (`README.md`)**:
     *   Update the **Status LED Indicators** table (and transient overlays list, if applicable) in `README.md` to match the exact priority, RGB color/pattern, and onboard pattern.
